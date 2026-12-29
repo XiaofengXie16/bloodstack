@@ -79,7 +79,7 @@ The Linux CI job also runs the lifecycle and Compose suites against Docker Engin
 
 ## Performance
 
-See [benchmark methodology and gates](BENCHMARKS.md) for CI budgets and local comparisons.
+See [cold build results and reproduction commands](BENCHMARKS.md#start-here-for-cold-builds) for Grafana and JavaScript workloads, plus [CLI checks](BENCHMARKS.md#cli-and-routing-checks) for CI budgets.
 
 ## Native Docker ID listing
 

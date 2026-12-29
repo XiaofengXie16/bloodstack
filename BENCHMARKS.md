@@ -1,5 +1,65 @@
 # Performance verification
 
+## Start here for cold builds
+
+For runtime optimization, prioritize large, verified application builds. The results below were collected on one Apple Silicon Mac and committed in [d1bfe5d](https://github.com/XiaofengXie16/bloodstack/commit/d1bfe5dedc13a0f6c28902e96d0039cf3374e97a). Lower elapsed time is better.
+
+| Workload and configuration | BloodStack | OrbStack | Evidence |
+|---|---:|---:|---|
+| Grafana 11.5.1, separate Go download | 304.575 s | 283.731 s | [One pair](runtime/heavy/lab/large-results.json) |
+| Grafana, overlap Go download with build | 265.500 s | 254.214 s | [One run each](runtime/heavy/lab/LARGE.md) |
+| React and Bun blog, matched gzip level 1 | 14.046 s | 15.592 s | [Four-pair medians](runtime/heavy/lab/stages.json), key `matched` |
+
+**Grafana still missed parity.** Overlap saved about 39 seconds on BloodStack, but OrbStack also benefited. Its lead was 11.3 seconds with the same recipe. The change is an opt-in experiment for compatible Go stages. The small JS result does not establish a general speed advantage.
+
+### Where to investigate
+
+- Start with the [Grafana analysis](runtime/heavy/lab/LARGE.md), [baseline samples](runtime/heavy/lab/large-profile.json) and [overlap samples](runtime/heavy/lab/pipeline-profile.json). Go module download and backend compilation accounted for 275.8 seconds in sequence. Frontend work overlapped them. Adding all stage times double-counts work.
+- Compare module resolution and server compilation on both engines. The Go base image took only 5.6 seconds on BloodStack. The older standard-library and disposable-disk experiments did not establish a gain.
+- [PostHog and Open edX](runtime/heavy/README.md) are compatibility checks. Debian archive retries, an AMD64 installation failure and an incomplete Open edX provision preclude a head-to-head speed claim.
+- [Cold JS experiments](runtime/heavy/lab/README.md), [image transfer trials and HTTP 429 failure](runtime/heavy/lab/PULLS.md), and [earlier builds with installed dependencies](runtime/BUILDS.md) answer different questions. Keep their results separate.
+
+### Repeat Grafana on a development Mac
+
+Use [Blood 0.0.26](README.md#build), Python 3.10+, Xcode Command Line Tools, a compatible Linux ARM64 kernel and a running local OrbStack. Follow the [builder setup](runtime/heavy/COLD.md) for prerequisites. The original Mac used 10 CPUs and roughly 16 GiB per VM. Check OrbStack's allocation separately. Allow room for the [disposable disk](runtime/heavy/README.md) and several GB of downloads.
+
+Run from the repository root. The source downloader expects a fresh cache. If the pinned Grafana tree already exists, reuse it after checking its provenance. Do not delete another user's cache. The fixture generator works in a new copy and applies the [same documented compatibility changes](runtime/heavy/lab/LARGE.md) to both engines.
+
+```sh
+set -eu
+blood build -o bloodstack
+sh runtime/build.sh
+sh runtime/heavy/prepare-builder.sh
+export PATH="$PWD/runtime:$PATH"
+export BS_CPUS=10 BS_MEMORY_MIB=16039 BS_GZIP_LEVEL=1 BS_PACK_CONTEXT=1 BS_PROFILE_BUILD=1
+unset BS_PREFETCH BS_BUILDER_DNS
+if [ ! -d "$HOME/Library/Caches/bloodstack/sources/grafana" ]; then
+    python3 runtime/heavy/sources.py
+fi
+out=$(mktemp -d)
+echo "Results in $out"
+python3 runtime/heavy/lab/grafana-context.py "$out/base"
+python3 runtime/heavy/lab/go-pipeline.py "$out/base" "$out/parallel" --start-at 'RUN make build-go '
+for variant in base parallel; do
+    python3 runtime/heavy/cold_compare.py "$out/$variant" --pairs 1 --match-gzip \
+        --check-script runtime/heavy/lab/check-grafana.sh \
+        >"$out/$variant.json" 2>"$out/$variant.log"
+    cat "$out/$variant.json"
+    grep 'PASS grafana' "$out/$variant.log"
+done
+```
+
+This runs four complete builds. Require two successful health and login checks per variant. A failed build is a failed trial. Keep the log and record the failure separately. The original overlap runs used separate invocations, with the BloodStack time printed just before CLI exit. The loop above uses the same outer timer for both engines going forward.
+
+### Measurement contract for future runs
+
+1. Use an empty BuildKit store for each build. Keep the source revision, base digests, platform, compression and verification command identical. Include builder startup and export to a local Docker archive. The OrbStack VM is already running. BloodStack shuts down its VM before returning. Archive loading, health checks and OrbStack builder removal happen outside the timer.
+2. For a performance claim, increase `--pairs` and alternate the starting engine. Record individual times, wins, failures, medians and any slow regressions. Note network conditions and registry limits. A single fast run is insufficient.
+3. For stage analysis, run `python3 runtime/heavy/build_profile.py LOG --json` on a **single** BloodStack build log. Split paired logs at engine boundaries first because BuildKit reuses step numbers. Guest CPU and receive counters cover the whole VM.
+4. Commit sanitized results, test commands, environment, source and runtime revisions, and caveats together. Keep private logs, source trees, image archives and VM disks out of Git. Historical results here include extracted measurements, not every raw console log.
+
+## CLI and routing checks
+
 Every push and pull request runs a no-op comparison on Linux and macOS. Linux also exercises a real Docker Engine on an isolated CI runner. Its disposable Docker context is named orbstack for routing. It is not running OrbStack. Open the Check workflow summary for median and p95 results and the job log for the raw paired samples. The CI budgets below are initial engineering limits, subject to review as samples accumulate.
 
 | Case | Added elapsed ms | Added CPU ms | Added peak RSS MiB |
