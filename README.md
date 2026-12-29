@@ -57,7 +57,7 @@ No command silently switches engines. Use explicit backend selection in scripts.
 
 For an interactive terminal, use `./bloodstack apple shell demo` while the container is running. The default is /bin/sh. Provide another path as the final argument if the image includes a different shell. Shell requires a real terminal and remains experimental until verified on macOS.
 
-BloodStack uses POSIX execve for a single backend, preserving the original PID, file descriptors and environment. No shell parses the supplied arguments. Combined ps waits at most ten seconds per backend for its direct child and still attempts the second listing. This timeout does not apply to individual commands or backend services.
+BloodStack uses POSIX execv for a single backend, preserving the original PID, file descriptors and environment. No shell parses the supplied arguments. Combined ps waits at most ten seconds per backend for its direct child and still attempts the second listing. This timeout does not apply to individual commands or backend services.
 
 ## Verification
 

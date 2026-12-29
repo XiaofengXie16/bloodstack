@@ -62,3 +62,12 @@ with tempfile.TemporaryDirectory() as folder:
     require(run("ps").returncode == 17, "first failure retained")
     stub("container", "exit 0")
     require(run("ps").returncode == 19, "second failure propagated")
+    stub("container", 'printf "%s" "$EXTRA_ENV"')
+    env["EXTRA_ENV"] = "non-ascii: café ✓" * 1024
+    result = run("apple", "list")
+    require(result.returncode == 0 and result.stdout == env["EXTRA_ENV"].encode(), "large inherited UTF-8 environment")
+    stub("container", 'printf "%s\\n" "$@"')
+    words = ["", "two words", "中文", "'quoted'", "end"] * 1024
+    result = run("apple", "run", "alpine", *words)
+    require(result.returncode == 0 and result.stdout == ("\n".join(["run", "--rm", "alpine"] + words) + "\n").encode(),
+            "large argument vector with empty and UTF-8 values")

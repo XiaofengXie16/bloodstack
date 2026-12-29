@@ -34,7 +34,7 @@ jobs:
       - run: python3 scripts/process_test.py
       - run: python3 scripts/socket_test.py
       - name: Measure CLI overhead
-        run: python3 scripts/benchmark.py noop
+        run: python3 scripts/benchmark.py noop --pairs 101
       - name: Docker CLI and Compose contracts
         if: runner.os == 'Linux'
         run: CHECK_COMPOSE=1 python3 scripts/docker_contract.py

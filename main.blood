@@ -1,5 +1,11 @@
 namespace bloodstack
 
+// execv inherits the environment directly, preserving non-UTF-8 values.
+extern service Launch {
+    @target(os = "linux", os = "macos")
+    fn exec(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 = "execv";
+}
+
 fn help_text() -> str {
     "BloodStack 0.3.0\nUsage: bloodstack ps\n       bloodstack ids|list --socket /absolute/path/to/docker.sock [--all]\n       bloodstack apple|orb list [--all]\n       bloodstack apple|orb run IMAGE [COMMAND ...]\n       bloodstack apple|orb launch NAME IMAGE [COMMAND ...]\n       bloodstack apple|orb shell NAME [SHELL]\n       bloodstack apple|orb exec NAME COMMAND [ARG ...]\n       bloodstack apple|orb start|stop|logs|inspect|rm NAME\n       bloodstack orb compose ARGS...\nRun removes the container on exit. Launch detaches and keeps it.\n"
 }
@@ -26,7 +32,7 @@ fn valid(args: Vec<str>) -> bool {
     n == 3 && (action == "start" || action == "stop" || action == "logs" || action == "inspect" || action == "rm")
 }
 
-fn invoke(backend: str, action: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
+fn invoke(backend: str, action: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs, Launch } fails { std.sys.IoError } {
     let apple = backend == "apple"
     let program = if apple { "container" } else { "docker" }
     let cmd = std.sys.command(program)
@@ -72,15 +78,19 @@ fn invoke(backend: str, action: str, args: Vec<str>) -> u8 needs { std.sys.Proce
                 return 127
             }
         }
-        let argv: Vec<str> = Vec.new()
-        argv.push(program.clone())
-        for arg in cmd.args { argv.push(arg.clone()) }
-        std.sys.exec_replace(path, argv, std.sys.Env.snapshot()) catch {
-            std.os.Errno { code } => {
-                std.sys.Stdio.write_err_bytes("Cannot execute $program (errno $code).\n")?
-                return 126
+        provide { std.mem.Arena } {
+            let executable = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return 126 }
+            let argv: Vec<u64> = Vec.with_capacity(cmd.args.len() + 2)
+            let first = std.ffi.CStr.from_str(program) catch { std.Malformed { .. } => return 126 }
+            argv.push(first.as_ptr())
+            for arg in cmd.args {
+                let word = std.ffi.CStr.from_str(arg) catch { std.Malformed { .. } => return 126 }
+                argv.push(word.as_ptr())
             }
+            argv.push(0)
+            let _rc = Launch.exec(executable, argv.view_of())
         }
+        std.sys.Stdio.write_err_bytes("Cannot execute $program.\n")?
         return 126
     }
     cmd.timeout_ns = 10000000000
@@ -105,8 +115,8 @@ fn invoke(backend: str, action: str, args: Vec<str>) -> u8 needs { std.sys.Proce
     }
 }
 
-pub fn main() -> u8 needs { std.sys.ProcSys } fails { std.sys.IoError } {
-    provide { std.sys.Host } {
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, Launch } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--help" {
             std.sys.Stdio.write_out(help_text())?
