@@ -74,3 +74,7 @@ The optional macOS arm64 preview contains a cross-compiled binary. It has not pa
 Maintainers can run `scripts/package.sh /absolute/output/directory` from a clean checkout after verification to archive tracked source. An optional second argument points to a previously built Apple Silicon binary from the same commit. Always test the archived build separately.
 
 The Linux CI job also runs the lifecycle and Compose suites against Docker Engine using an isolated orbstack context on a disposable runner. This validates Docker behavior independently of OrbStack. On a dedicated Mac, run `scripts/compose-live.sh` with OrbStack started to verify service DNS, a read-only bind mount, loopback port forwarding and teardown. This creates an isolated project with a random name and uses a temporary directory.
+
+## Performance
+
+See [benchmark methodology and gates](BENCHMARKS.md) for CI budgets and local comparisons.
