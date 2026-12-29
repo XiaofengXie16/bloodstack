@@ -7,6 +7,7 @@ case "$(blood --version)" in
 esac
 blood check
 blood lint
+blood test
 blood build -o bloodstack
 ./bloodstack --help | grep -q '^Usage: bloodstack ps$'
 sh test.sh

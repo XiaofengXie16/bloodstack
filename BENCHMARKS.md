@@ -30,3 +30,7 @@ Cross-engine comparisons use only the same disposable workload. List output depe
 Each pair randomizes execution order with a fixed seed. The meter starts the clock immediately before spawning the client and stops after it exits. wait4 provides user plus system CPU time and peak resident memory for the measured process as reported by the OS. A tiny compiled helper keeps Python's resident set out of the child measurement. Extremely short jobs can have below-resolution samples. These cannot count as proof of an advantage. Median ratios use an exact binomial order-statistic bound assuming independent pairs. A ratio upper bound of 0.80 or lower passes the advantage check. The p95 is descriptive. The confidence level is per metric.
 
 These measurements exclude persistent daemons and VM CPU and memory. They do not measure idle power, disk throughput, uncached pulls or throughput under load. A claim about the entire runtime needs separate host-level measurements on real Macs. No such claim has been validated.
+
+## Native ID listing
+
+On every Linux CI run a dedicated check requires the native ID operation to beat direct Docker by 20% on all three metrics. The check starts a disposable Alpine service, compares nonempty output byte-for-byte, then measures 31 randomized pairs against the same socket. Reproduce with a stable running container and `python3 scripts/benchmark.py ids --socket /var/run/docker.sock --require-advantage`. This check covers ID listing alone. A win says nothing about container startup or VM overhead.
