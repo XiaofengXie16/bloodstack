@@ -1,9 +1,13 @@
 namespace bloodstack
 
 // HTTP/1.0 plus Connection: close requests an unchunked response.
-fn read_list(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn read_list(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Net.set_nonblocking(fd, true)?
     std.sys.Net.send(fd, "GET /v1.44/containers/json HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = Vec.new()
     let bytes = std.bytes.Bytes.new()
     let start = std.sys.Clock.now()
     while bytes.len() <= 8388608 {
@@ -13,7 +17,9 @@ fn read_list(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { 
         let n = std.sys.Net.recv_upto(fd, mut bytes, 65536) catch {
             std.sys.IoError { kind, path } => {
                 if kind is .WouldBlock {
-                    std.sys.Clock.sleep(std.time.nanos(100000))
+                    let elapsed = std.sys.Clock.now() - start
+                    if elapsed >= 3000000000 { fail std.sys.io(.TimedOut, "container list") }
+                    let _count = std.sys.Poll.wait(mut poll, mut events, .Some(3000000000 - elapsed))?
                     continue
                 }
                 fail std.sys.io(kind, path)
@@ -28,13 +34,18 @@ fn read_list(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { 
     fail std.sys.io(.Invalid, "response size")
 }
 
+@derive(std.Json)
+struct ContainerId {
+    Id: str,
+}
+
 fn ids_from_http(response: str) -> Option<str> {
     let split = response.find("\r\n\r\n") catch { NotFound { .. } => return .None }
     if split > 65536 { return .None }
     let headers = response[0..split].clone().split("\r\n")
     if headers.len() == 0 { return .None }
     if !headers[0].starts_with("HTTP/1.0 200 ") && !headers[0].starts_with("HTTP/1.1 200 ") { return .None }
-    let body = response[split+4..response.len()].clone()
+    let body = response[split+4..response.len()]
     let seen = false
     for i in 1..headers.len() {
         let line = std.text.ascii_lower_str(headers[i])
@@ -46,14 +57,10 @@ fn ids_from_http(response: str) -> Option<str> {
             if size != body.len() { return .None }
         }
     }
-    let rows: Vec<std.json.Value> = std.json.decode(body) catch { std.json.Bad { .. } => return .None }
+    let rows: Vec<ContainerId> = std.json.decode(body) catch { std.json.Bad { .. } => return .None }
     let out = ""
     for row in rows {
-        let field = row.get("Id") catch { NotFound { .. } => return .None }
-        let id = match field.as_str() {
-            .Some(value) => value
-            .None => return .None
-        }
+        let id = row.Id
         if id.len() != 64 { return .None }
         for i in 0..64 {
             let b = id.byte(i)
@@ -65,7 +72,7 @@ fn ids_from_http(response: str) -> Option<str> {
     .Some(out)
 }
 
-fn ids(path: str) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+fn ids(path: str) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let fd = std.sys.Unix.connect(path)?
     let response = read_list(fd) catch {
         std.sys.IoError { kind, path: source } => {
@@ -104,4 +111,13 @@ test "reject error responses and broken HTTP framing" {
     assert ids_from_http("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n[]") == .None
     assert ids_from_http("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n[]") == .None
     assert ids_from_http("HTTP/1.1 200 OK\r\n") == .None
+}
+
+test "ignore nested and quoted IDs, reject trailing data" {
+    let header = "HTTP/1.0 200 OK\r\n\r\n"
+    let id = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+    let row = "{\"Labels\":{\"Id\":\"bad\"},\"Command\":\"echo Id\",\"Id\":\"$id\"}"
+    assert ids_from_http("$header[$row]") == .Some("1234567890ab\n")
+    assert ids_from_http("$header[$row]{}") == .None
+    assert ids_from_http("$header[{\"Labels\":{\"Id\":\"$id\"}}]") == .None
 }

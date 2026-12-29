@@ -32,6 +32,7 @@ jobs:
           echo "$RUNNER_TEMP/compiler" >> "$GITHUB_PATH"
       - run: scripts/check.sh
       - run: python3 scripts/process_test.py
+      - run: python3 scripts/socket_test.py
       - name: Measure CLI overhead
         run: python3 scripts/benchmark.py noop
       - name: Docker CLI and Compose contracts
