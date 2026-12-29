@@ -1,0 +1,56 @@
+[
+  {
+    "level": "default",
+    "seconds": 2.924,
+    "export": [
+      "1.4"
+    ],
+    "bytes": 35639808,
+    "verified": true
+  },
+  {
+    "level": "1",
+    "seconds": 2.008,
+    "export": [
+      "0.5"
+    ],
+    "bytes": 37903872,
+    "verified": true
+  },
+  {
+    "level": "1",
+    "seconds": 1.976,
+    "export": [
+      "0.5"
+    ],
+    "bytes": 37903872,
+    "verified": true
+  },
+  {
+    "level": "default",
+    "seconds": 2.9,
+    "export": [
+      "1.4"
+    ],
+    "bytes": 35639808,
+    "verified": true
+  },
+  {
+    "level": "default",
+    "seconds": 2.948,
+    "export": [
+      "1.4"
+    ],
+    "bytes": 35639808,
+    "verified": true
+  },
+  {
+    "level": "1",
+    "seconds": 2.146,
+    "export": [
+      "0.5"
+    ],
+    "bytes": 37903872,
+    "verified": true
+  }
+]

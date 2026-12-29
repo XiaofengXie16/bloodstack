@@ -1,0 +1,11 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+stty -onlcr
+mount -t proc proc /proc || poweroff -f
+if [ "$1" = serve ]; then shift; exec /bin/sh /serve "$@"; fi
+printf '%s' "$1" | base64 -d >/job || poweroff -f
+/bin/sh /job </dev/null
+printf '\nBS_EXIT=%s\n' "$?"
+poweroff -f

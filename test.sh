@@ -77,3 +77,20 @@ check 127 '' orb list
 check 2 '' ids --socket relative
 check 2 '' ids --socket /tmp/demo --unknown
 check 1 '' ids --socket "$tmp/absent"
+
+/bin/cp "$tmp/container" "$tmp/bloodstack-vm"
+check 0 'bloodstack-vm <serve>' vm serve
+check 0 'bloodstack-vm <stop>' vm stop
+check 0 'bloodstack-vm <run> <printf> <%s> <two words> <>' vm run printf '%s' 'two words' ''
+check 2 '' vm run
+check 2 '' vm stop extra
+check 2 '' vm run --help
+check 0 'bloodstack-vm <serve> <--project> <my repo>' vm serve --project 'my repo'
+check 2 '' vm serve --project
+check 2 '' vm serve --project ''
+check 2 '' vm serve --other dir
+check 0 'bloodstack-vm <serve> <--network> <--project-rw> <my repo> <--image> <bun>' vm serve --network --project-rw 'my repo' --image bun
+check 2 '' vm serve --image --network
+check 2 '' vm serve --project-rw
+check 2 '' vm build
+check 0 'bloodstack-vm <build> <my project> <--output> <my image.tar>' vm build 'my project' --output 'my image.tar'

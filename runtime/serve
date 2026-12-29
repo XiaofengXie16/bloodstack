@@ -1,0 +1,83 @@
+#!/bin/sh
+set -eu
+if [ "$1" = job ]; then
+    mount -t tmpfs -o size=256m tmpfs /scratch
+    mkdir /scratch/u /scratch/w /scratch/root
+    mount -t overlay overlay -o lowerdir="$lower",upperdir=/scratch/u,workdir=/scratch/w /scratch/root
+    cd /scratch/root
+    mkdir -p scratch proc dev
+    mount -t tmpfs tmpfs scratch
+    mount -t proc proc proc
+    mount -t tmpfs tmpfs dev
+    for device in null zero random urandom; do
+        touch "dev/$device"
+        mount --bind "/dev/$device" "dev/$device"
+    done
+    if [ "$mode" != none ]; then
+        mkdir -p project
+        mount --bind /project project
+        if [ "$deps" != live ]; then
+            test ! -L project/node_modules
+            if [ "$deps" = staged ]; then
+                mkdir -p host
+                mount --move project host
+                mount -t tmpfs -o size=384m tmpfs project
+                mkdir project/node_modules
+            fi
+            mount --bind /deps project/node_modules
+            mount -o remount,bind,ro project/node_modules
+        fi
+    fi
+    if [ "$lower" = /image ]; then
+        cp /job ./job
+        cp /etc/resolv.conf etc/resolv.conf
+    fi
+    export PATH=/usr/local/sbin:/usr/local/bin:/bin:/sbin:/usr/bin:/usr/sbin
+    exec setpriv --nnp unshare -Ur chroot . /bin/sh /job
+fi
+
+stty raw -echo
+export mode="$1"
+network="$2"
+guest="$3"
+export deps="$4"
+export lower=/
+if [ "$guest" = image ]; then
+    test -d /image/bin
+    export lower=/image
+fi
+if [ "$mode" != none ]; then
+    mkdir /project
+    mount -t virtiofs -o "$mode,nodev,nosuid" project /project
+fi
+if [ "$deps" != live ]; then
+    test -d /project/node_modules && test ! -L /project/node_modules || exit 1
+    mkdir /deps
+    mount -t tmpfs -o size=768m tmpfs /deps
+    cp -a /project/node_modules/. /deps/
+fi
+namespaces=-muinp
+if [ "$network" = nat ]; then
+    mount -t sysfs sysfs /sys
+    ip link set lo up
+    ip link set eth0 up
+    udhcpc -q -n -i eth0 >/dev/null 2>&1
+    namespaces=-muip
+fi
+mkdir /scratch
+echo "READY $mode $network $guest $deps"
+while IFS= read -r payload; do
+    [ "$payload" != stop ] || break
+    : >/job
+    if [ "$mode" != none ]; then echo 'cd /project || exit 125' >/job; fi
+    printf '%s' "$payload" | base64 -d >>/job
+    status=0
+    unshare "$namespaces" -f --propagation private /bin/sh /serve job </dev/null >/scratch/out 2>/scratch/err || status=$?
+    printf '%s\n' "$status"
+    base64 -w 0 /scratch/out
+    printf '\n'
+    base64 -w 0 /scratch/err
+    printf '\n'
+    rm -f /job /scratch/out /scratch/err
+done
+poweroff -f

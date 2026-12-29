@@ -7,7 +7,7 @@ extern service Launch {
 }
 
 fn help_text() -> str {
-    "BloodStack 0.3.0\nUsage: bloodstack ps\n       bloodstack ids|list --socket /absolute/path/to/docker.sock [--all]\n       bloodstack apple|orb list [--all]\n       bloodstack apple|orb run IMAGE [COMMAND ...]\n       bloodstack apple|orb launch NAME IMAGE [COMMAND ...]\n       bloodstack apple|orb shell NAME [SHELL]\n       bloodstack apple|orb exec NAME COMMAND [ARG ...]\n       bloodstack apple|orb start|stop|logs|inspect|rm NAME\n       bloodstack orb compose ARGS...\nRun removes the container on exit. Launch detaches and keeps it.\n"
+    "BloodStack 0.3.0\nUsage: bloodstack ps\n       bloodstack vm serve [--project DIR | --project-rw DIR] [--network] [--image IMAGE]\n       bloodstack vm build CONTEXT --output IMAGE.tar [-f Dockerfile] [--build-arg NAME=VALUE]\n       bloodstack vm stop\n       bloodstack vm run COMMAND [ARG ...]\n       bloodstack ids|list --socket /absolute/path/to/docker.sock [--all]\n       bloodstack apple|orb list [--all]\n       bloodstack apple|orb run IMAGE [COMMAND ...]\n       bloodstack apple|orb launch NAME IMAGE [COMMAND ...]\n       bloodstack apple|orb shell NAME [SHELL]\n       bloodstack apple|orb exec NAME COMMAND [ARG ...]\n       bloodstack apple|orb start|stop|logs|inspect|rm NAME\n       bloodstack orb compose ARGS...\nRun removes the container on exit. Launch detaches and keeps it.\n"
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -21,6 +21,25 @@ fn operand(value: str) -> bool {
 
 fn valid(args: Vec<str>) -> bool {
     let n = args.len()
+    if n >= 2 && args[0] == "vm" {
+        if args[1] == "build" { return n >= 3 && operand(args[2]) }
+        if args[1] == "run" { return n >= 3 && operand(args[2]) }
+        if args[1] == "serve" {
+            let i = 2
+            while i < n {
+                let opt = args[i]
+                if opt == "--network" {
+                    i = i + 1
+                } else {
+                    if opt != "--project" && opt != "--project-rw" && opt != "--image" { return false }
+                    if i + 1 >= n || !operand(args[i + 1]) { return false }
+                    i = i + 2
+                }
+            }
+            return true
+        }
+        return n == 2 && args[1] == "stop"
+    }
     if n < 2 || (args[0] != "apple" && args[0] != "orb") { return false }
     let action = args[1]
     if action == "list" { return n == 2 || (n == 3 && args[2] == "--all") }
@@ -34,15 +53,17 @@ fn valid(args: Vec<str>) -> bool {
 
 fn invoke(backend: str, action: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs, Launch } fails { std.sys.IoError } {
     let apple = backend == "apple"
-    let program = if apple { "container" } else { "docker" }
+    let program = if backend == "vm" { "bloodstack-vm" } else if apple { "container" } else { "docker" }
     let cmd = std.sys.command(program)
     cmd.stdout = .Inherit
     cmd.stderr = .Inherit
-    if !apple {
+    if backend == "orb" {
         cmd.args.push("--context")
         cmd.args.push("orbstack")
     }
-    if action == "list" {
+    if backend == "vm" {
+        for i in 1..args.len() { cmd.args.push(args[i].clone()) }
+    } else if action == "list" {
         cmd.args.push(if apple { "list" } else { "ps" })
         if args.len() == 3 { cmd.args.push("--all") }
     } else if action == "shell" {

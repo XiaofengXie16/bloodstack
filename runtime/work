@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+set -o pipefail
+case "$1" in
+  true) true ;;
+  compress) head -c 16777216 /dev/zero | gzip -1 | sha256sum ;;
+  files)
+    cd /tmp
+    mkdir tree
+    cd tree
+    i=0
+    while [ "$i" -lt 8000 ]; do
+      printf 'export const item = %s;\n' "$i" >"item-$i.js"
+      i=$((i+1))
+    done
+    cat item-*.js | sha256sum
+    ;;
+  *) exit 2 ;;
+esac

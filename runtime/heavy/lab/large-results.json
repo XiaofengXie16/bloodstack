@@ -1,0 +1,70 @@
+{
+  "bloodstack": {
+    "go_base": 5.6,
+    "modules": 106.5,
+    "backend": 169.3,
+    "wire_finished": 51.82,
+    "server_compile_started": 72.14,
+    "install": 56.3,
+    "frontend": 163.3,
+    "wall_seconds": 304.575,
+    "archive_bytes": 160532480
+  },
+  "orb": {
+    "go_base": 6.0,
+    "modules": 97.8,
+    "backend": 162.9,
+    "wire_finished": 48.46,
+    "server_compile_started": 66.13,
+    "install": 54.8,
+    "frontend": 169.1,
+    "wall_seconds": 283.731,
+    "archive_bytes": 160528384
+  },
+  "experiment": {
+    "go_base": 5.8,
+    "modules": 98.2,
+    "stdlib_finished": 8.546,
+    "backend": 171.9,
+    "wire_finished": 46.54,
+    "server_compile_started": 67.82,
+    "install": 56.3,
+    "frontend": 174.3,
+    "cli_seconds_before_exit": 296.19
+  },
+  "pipeline": {
+    "go_base": 5.6,
+    "combined_backend": 233.9,
+    "manifest_copy": 0.1,
+    "modules_finished": 114.6,
+    "wire_finished": 104.5,
+    "server_compile_started": 125.9,
+    "install": 61.1,
+    "frontend": 181.8,
+    "cli_seconds_before_exit": 265.5
+  },
+  "orb_pipeline": {
+    "go_base": 6.6,
+    "combined_backend": 203.5,
+    "manifest_copy": 0.1,
+    "modules_finished": 77.47,
+    "wire_finished": 92.56,
+    "server_compile_started": 110.5,
+    "install": 55.3,
+    "frontend": 172.5,
+    "wall_seconds": 254.214,
+    "archive_bytes": 160528896
+  },
+  "scratch": {
+    "go_base": 5.5,
+    "combined_backend": 237.0,
+    "manifest_copy": 0.0,
+    "modules_finished": 84.32,
+    "wire_finished": 101.9,
+    "server_compile_started": 119.5,
+    "install": 64.5,
+    "frontend": 200.8,
+    "wall_seconds": 288.004,
+    "archive_bytes": 160532992
+  }
+}

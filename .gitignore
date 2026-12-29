@@ -1,3 +1,7 @@
 /bloodstack
 /.blood/
 .DS_Store
+
+/runtime/build/
+
+/runtime/__pycache__/

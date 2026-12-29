@@ -1,0 +1,116 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+set -eu
+if [ "${1:-}" != disk ]; then
+    mount -t devtmpfs devtmpfs /dev
+    exec </dev/null >/dev/console 2>&1
+    mount -t proc proc /proc
+    mount -t sysfs sysfs /sys
+    mkdir -p /new
+    for i in $(seq 1 30); do [ -b /dev/vda ] && break; sleep 1; done
+    mkfs.ext4 -q /dev/vda
+    mount -t ext4 -o noatime /dev/vda /new
+    cp /suite /new/
+    cp -a /bin /sbin /etc /usr /var /root /lib /tmp /run /home /opt /mnt /media /srv /init /new/
+    mkdir -p /new/dev /new/proc /new/sys
+    umount /sys
+    umount /proc
+    mount --move /dev /new/dev
+    exec switch_root /new /init disk
+fi
+exec </dev/null >/dev/console 2>&1
+stty -onlcr </dev/console
+set -eu
+finish() {
+    status=$?
+    set +e
+    if [ -n "${daemon_pid:-}" ]; then
+        kill -TERM "$daemon_pid"
+        wait "$daemon_pid"
+    fi
+    sync
+    echo "BS_HEAVY_EXIT=$status"
+    poweroff -f
+}
+trap finish EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t cgroup2 none /sys/fs/cgroup
+mkdir -p /dev/pts /dev/shm /work /sources
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t virtiofs -o ro,nodev,nosuid sources /sources
+mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+echo ':qemu-x86_64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-x86_64:CFP' >/proc/sys/fs/binfmt_misc/register
+ip link set lo up
+ip link set eth0 up
+udhcpc -nq -i eth0
+cd /work
+mkdir -p docker workspace
+dockerd --host unix:///var/run/docker.sock --storage-driver overlay2 --data-root /work/docker >/work/daemon.log 2>&1 &
+daemon_pid=$!
+for i in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
+docker version --format '{{.Server.Version}}' || { tail -25 /work/daemon.log; exit 1; }
+[ "$(cat /suite)" != smoke ] || exit 0
+export BUILDKIT_PROGRESS=plain COMPOSE_PROGRESS=plain
+cd /work/workspace
+if [ -f /sources/grafana.tar ]; then
+    tar xf /sources/grafana.tar
+    cd grafana
+    sh /sources/grafana.sh
+    exit 0
+fi
+cp -R /sources/posthog /sources/devstack .
+failed=0
+export SHALLOW_CLONE=1
+suite=$(cat /suite)
+arches="arm64 amd64"
+if [ "$suite" = arm64 ]; then arches=arm64; fi
+if [ "$suite" = amd64 ]; then arches=amd64; fi
+if [ "$suite" = edx ]; then arches=; fi
+for arch in $arches; do
+    if [ "$arch" = amd64 ]; then
+        docker run --rm --platform linux/amd64 alpine:3.22 sh -ec 'test "$(id -u)" = 0 && test "$(uname -m)" = x86_64'
+        echo "PASS amd64 smoke"
+    fi
+    echo "START posthog $arch $(date +%s)"
+    if docker build --platform "linux/$arch" --no-cache -t "bs-posthog:$arch" -f posthog/production.Dockerfile posthog >"/work/$arch.log" 2>&1; then
+        docker image inspect "bs-posthog:$arch" --format '{{.Id}} {{.Architecture}}'
+        echo "PASS posthog $arch $(date +%s)"
+    else
+        grep -E 'E: |error|ERR_|failed to' "/work/$arch.log" | head -6
+        echo "FAIL posthog $arch"
+        failed=1
+        if [ -f posthog/compat.Dockerfile ]; then
+            if [ "$arch" = amd64 ]; then
+                sed -i 's/^FROM node:18.12.1-bullseye-slim AS frontend-build$/FROM --platform=linux\/arm64 node:18.12.1-bullseye-slim AS frontend-build/' posthog/compat.Dockerfile
+                echo "Using arm64 browser asset builder for amd64 runtime"
+            fi
+            echo "START compatibility posthog $arch"
+            if docker build --platform "linux/$arch" -t "bs-compat:$arch" -f posthog/compat.Dockerfile posthog >"/work/compat-$arch.log" 2>&1; then
+                docker image inspect "bs-compat:$arch" --format '{{.Id}} {{.Architecture}}'
+                echo "PASS compatibility posthog $arch"
+            else
+                tail -25 "/work/compat-$arch.log"
+                grep -Ei 'E: |error|ERR_|failed to' "/work/compat-$arch.log" | tail -10
+                echo "FAIL compatibility posthog $arch"
+            fi
+        fi
+    fi
+done
+[ "$suite" = all ] || [ "$suite" = edx ] || exit "$failed"
+cd devstack
+export DEVSTACK_WORKSPACE=/work/workspace COMPOSE_PROJECT_NAME=bsedx
+echo "START edx pull"
+if echo | make pull >/work/pull.log 2>&1; then
+    echo "PASS edx pull"
+    make dev.clone.https >/work/clone.log 2>&1 || { tail /work/clone.log; exit 1; }
+    echo "START edx provision $(date +%s)"
+    make dev.provision >/work/provision.log 2>&1 || { tail -25 /work/provision.log; exit 1; }
+    echo "PASS edx provision $(date +%s)"
+else
+    tail -25 /work/pull.log
+    echo "FAIL edx pull"
+    failed=1
+fi
+exit "$failed"

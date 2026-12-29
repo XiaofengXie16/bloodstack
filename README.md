@@ -61,6 +61,8 @@ BloodStack uses POSIX execv for a single backend, preserving the original PID, f
 
 ## Verification
 
+The native build passed live Apple Container and OrbStack integration checks on one Apple Silicon Mac on December 29, 2026. See [Mac verification results](MAC-VERIFICATION.md) for versions, client benchmarks and remaining release checks.
+
 Run `scripts/check.sh` for compiler, lint, release build and routing checks. Run `python3 scripts/process_test.py` for subprocess checks including a deliberate ten-second timeout. Run `CHECK_COMPOSE=1 python3 scripts/docker_contract.py` with Docker and a system Compose plugin to exercise the real clients against a temporary loopback HTTP server. Set COMPOSE_PLUGIN to an absolute plugin path for a user-local installation. Omit both variables to skip Compose. The test isolates Docker configuration and requires no daemon.
 
 On a dedicated Apple Silicon test machine with both services running, use `scripts/live.sh apple` and `scripts/live.sh orb`. These commands may download Alpine, launch disposable containers and remove only their own named test containers. Set TEST_IMAGE to a trusted Alpine image digest for a reproducible run. Use a separate machine for release testing. The hosted checks do not test virtualization.
@@ -98,3 +100,11 @@ python3 -B scripts/verify_mac.py
 ```
 
 This builds the current revision, tests failure handling, runs each backend lifecycle twice, checks Compose and verifies both native listing commands. It may download Alpine and BusyBox and temporarily publish a port on loopback. It does not purge existing images, so the first run can be cached. It does not start or stop the engines. The private temporary directory printed at startup contains checks.json with versions, check results and durations. The script does not upload reports. Review the file before sharing. An interrupted or failed check must be investigated before retrying. See RELEASE.md for remaining manual checks.
+
+## Experimental Linux VM
+
+The experimental [VM service](runtime/README.md) boots Linux directly on Apple Silicon. Run `bloodstack vm serve` once (optionally with `--project DIR` for read-only access at /project), then use `bloodstack vm run COMMAND [ARG ...]` for short jobs. See [build benchmarks](runtime/BUILDS.md) for the Bun image, writable mounts and build setup. The service uses a separate helper on PATH. It requires a prepared image and is limited to trusted local commands. The original CLI backends are still available.
+
+For larger applications, the [heavy workload guide](runtime/heavy/README.md) covers Grafana, PostHog and Open edX. These experiments use a separate disposable VM with its own Docker Engine and BuildKit.
+
+Use [cold Dockerfile builds](runtime/heavy/COLD.md) to build a Linux ARM64 image with an empty BuildKit store and export it to a local tar archive. The command is `bloodstack vm build CONTEXT --output IMAGE.tar`.

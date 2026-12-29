@@ -1,0 +1,10 @@
+TRANSFER pipeline=false seconds=3.013 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=true seconds=1.660 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=true seconds=1.639 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=false seconds=2.552 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=false seconds=2.563 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=true seconds=1.650 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=true seconds=1.750 bytes=53545640 plain=187842560 verified=true
+TRANSFER pipeline=false seconds=2.611 bytes=53545640 plain=187842560 verified=true
+PLAIN_SHA256 2beddff588095982b0178edc977c679d289d17b3cac2a833e9d298ea9cea2930
+BS_HEAVY_EXIT=0

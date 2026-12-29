@@ -1,0 +1,103 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+set -eu
+if [ "${1:-}" != disk ]; then
+    mount -t devtmpfs devtmpfs /dev
+    exec </dev/null >/dev/console 2>&1
+    mount -t proc proc /proc
+    mount -t sysfs sysfs /sys
+    mkdir -p /new
+    for i in $(seq 1 30); do [ -b /dev/vda ] && break; sleep 1; done
+    mkfs.ext4 -q /dev/vda
+    mount -t ext4 -o noatime /dev/vda /new
+    cp /suite /new/
+    cp -a /bin /sbin /etc /usr /var /root /lib /tmp /run /home /opt /mnt /media /srv /init /new/
+    mkdir -p /new/dev /new/proc /new/sys
+    umount /sys
+    umount /proc
+    mount --move /dev /new/dev
+    exec switch_root /new /init disk
+fi
+exec </dev/null >/dev/console 2>&1
+stty -onlcr </dev/console
+set -eu
+finish() {
+    status=$?
+    set +e
+    if [ -n "${daemon_pid:-}" ]; then
+        kill -TERM "$daemon_pid"
+        wait "$daemon_pid"
+    fi
+    sync
+    echo "BS_HEAVY_EXIT=$status"
+    poweroff -f
+}
+trap finish EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t cgroup2 none /sys/fs/cgroup
+mkdir -p /dev/pts /dev/shm /work /sources
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t virtiofs -o ro,nodev,nosuid sources /sources
+mkdir /export
+mount -t virtiofs -o nodev,nosuid,noexec output /export
+ip link set lo up
+ip link set eth0 up
+udhcpc -nq -i eth0
+# Keep the DHCP DNS settings for RUN steps. Scope TCP to the builder.
+mkdir -p /etc/buildkit
+awk '
+BEGIN {print "[dns]"; print "options = [\"timeout:1\", \"attempts:3\", \"single-request-reopen\"]"}
+/^nameserver / {servers=servers sep "\"" $2 "\""; sep=", "}
+/^search / {for(i=2;i<=NF;i++) {searches=searches delim "\"" $i "\""; delim=", "}}
+END {print "nameservers = [" servers "]"; print "searchDomains = [" searches "]"}
+' /etc/resolv.conf >/etc/buildkit/buildkitd.toml
+if [ -f /export/udp ]; then
+    echo "options timeout:1 attempts:3 single-request-reopen" >>/etc/resolv.conf
+else
+    echo "options timeout:1 attempts:3 use-vc" >>/etc/resolv.conf
+fi
+buildkitd --oci-worker=true --containerd-worker=false --oci-worker-snapshotter=overlayfs >/work/daemon.log 2>&1 &
+daemon_pid=$!
+for i in $(seq 1 200); do
+    [ -S /run/buildkit/buildkitd.sock ] && break
+    kill -0 "$daemon_pid" || { tail -20 /work/daemon.log; exit 1; }
+    sleep 0.05
+done
+rx_before=$(cat /sys/class/net/eth0/statistics/rx_bytes)
+if [ -s /export/fetch.llb ]; then
+    buildctl build --progress=plain </export/fetch.llb >/work/fetch.log 2>&1 &
+    fetch_pid=$!
+fi
+context=/sources
+if [ -f /export/packed ]; then
+    context=/work/context
+    mkdir "$context"
+    tar -xf /sources/context.tar -C "$context"
+fi
+set -- buildctl build --progress=plain --no-cache --frontend=dockerfile.v0 --local context="$context" --local dockerfile="$context"
+while IFS= read -r arg; do set -- "$@" "$arg"; done </export/options
+if [ -f /export/profile ]; then
+    (
+        while true; do
+            awk '/^cpu / {print "BS_CPU", $2,$3,$4,$5,$6,$7,$8,$9}' /proc/stat
+            awk '/MemAvailable:/ {print "BS_MEM_KB", $2}' /proc/meminfo
+            awk '{print "BS_SAMPLE",$1}' /proc/uptime
+            echo "BS_RX $(cat /sys/class/net/eth0/statistics/rx_bytes)"
+            sleep 5
+        done
+    ) &
+    sampler=$!
+fi
+echo BS_BUILD_BEGIN
+"$@" || { tail -12 /work/daemon.log; exit 1; }
+echo BS_BUILD_END
+if [ -n "${sampler:-}" ]; then kill "$sampler" || true; fi
+if [ -n "${fetch_pid:-}" ]; then
+    kill "$fetch_pid" 2>/dev/null || true
+    wait "$fetch_pid" || true
+    sed 's/^/PREFETCH /' /work/fetch.log
+fi
+rx_after=$(cat /sys/class/net/eth0/statistics/rx_bytes)
+echo "BS_NETWORK_RX_BYTES=$((rx_after - rx_before))"

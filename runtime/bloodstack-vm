@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+dir=${0%/*}
+if [ "${1:-}" = build ]; then
+    shift
+    exec python3 "$dir/heavy/run.py" --suite build "$@"
+fi
+if [ "${1:-}" = serve ]; then
+    shift
+    exec python3 "$dir/server.py" "$@"
+fi
+exec "$dir/build/client" "$@"
