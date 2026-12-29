@@ -1,0 +1,37 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: linux-x86_64
+            sha: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          - os: macos-15
+            arch: macos-arm64
+            sha: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install verified Blood compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-${{ matrix.arch }}.tar.gz" -o blood.tar.gz
+          echo "${{ matrix.sha }}  blood.tar.gz" | shasum -a 256 -c -
+          mkdir compiler
+          tar xzf blood.tar.gz -C compiler
+          echo "$RUNNER_TEMP/compiler" >> "$GITHUB_PATH"
+      - run: scripts/check.sh
+      - run: python3 scripts/process_test.py
+      - name: Docker CLI and Compose contracts
+        if: runner.os == 'Linux'
+        run: CHECK_COMPOSE=1 python3 scripts/docker_contract.py

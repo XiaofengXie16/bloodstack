@@ -1,0 +1,74 @@
+# BloodStack
+
+A small Blood CLI for Apple Container and OrbStack on Apple Silicon. Use one command to see both backends, choose where to run a disposable container, or launch a Compose project on OrbStack.
+
+## Build
+
+Use Blood 0.0.26 from [anomalyco/blood](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and Xcode Command Line Tools on macOS. For Apple Container use macOS 26 or newer. Install the backends you want separately.
+
+```sh
+blood build -o bloodstack
+sh test.sh
+```
+
+The tests use temporary stand-ins and need neither backend. They check argument boundaries, routing, and failures.
+
+## Try it on a Mac
+
+Start [Apple Container](https://github.com/apple/container) with `container system start` and open [OrbStack](https://orbstack.dev). Check that `docker context inspect orbstack` points to your local OrbStack installation.
+
+```sh
+./bloodstack ps
+./bloodstack apple run alpine uname -a
+./bloodstack orb run alpine uname -a
+```
+
+The run commands may download Alpine separately. Each should print a Linux kernel description and remove its container on exit. Use `apple list` or `orb list` after the command name for a single backend. Combined listing attempts both and returns the first failure.
+
+In a trusted Compose project directory, use `./bloodstack orb compose up -d` and later `./bloodstack orb compose down`. Compose arguments go to Docker unchanged. BloodStack selects the orbstack context per invocation without changing your default.
+
+## Scope
+
+Experimental v0.3.0. This is a CLI frontend. Each backend manages its own VMs, images, volumes and networks. No shared storage, automatic migration, Docker API emulation or built-in image registry. Run takes an image followed by optional command arguments, with no host runtime flags. Use trusted binaries on PATH.
+
+## Contributing
+
+Include a regression case in test.sh for routing changes. Report your macOS, Blood and backend versions when filing runtime issues. Please remove credentials and private project details from logs.
+
+MIT licensed. Independent of Apple and OrbStack.
+
+## Manage a service
+
+Choose one backend for the entire lifecycle. Replace apple with orb to run the same commands on OrbStack. Launch keeps a stopped container until you explicitly remove it.
+
+```sh
+./bloodstack apple launch demo alpine:3.22 sleep 300
+./bloodstack apple exec demo uname -a
+./bloodstack apple inspect demo
+./bloodstack apple logs demo
+./bloodstack apple stop demo
+./bloodstack apple list --all
+./bloodstack apple start demo
+./bloodstack apple stop demo
+./bloodstack apple rm demo
+```
+
+No command silently switches engines. Use explicit backend selection in scripts. Exit 2 indicates invalid arguments, 124 indicates a combined-listing timeout, 126 indicates an execution error, 127 indicates a missing executable or listing launch error, and the backend's own exit status passes through. These codes can also come from the backend. Ctrl-C or a connection failure may leave a container running. Check list --all and inspect before retrying or removing it.
+
+For an interactive terminal, use `./bloodstack apple shell demo` while the container is running. The default is /bin/sh. Provide another path as the final argument if the image includes a different shell. Shell requires a real terminal and remains experimental until verified on macOS.
+
+BloodStack uses POSIX execve for a single backend, preserving the original PID, file descriptors and environment. No shell parses the supplied arguments. Combined ps waits at most ten seconds per backend for its direct child and still attempts the second listing. This timeout does not apply to individual commands or backend services.
+
+## Verification
+
+Run `scripts/check.sh` for compiler, lint, release build and routing checks. Run `python3 scripts/process_test.py` for subprocess checks including a deliberate ten-second timeout. Run `CHECK_COMPOSE=1 python3 scripts/docker_contract.py` with Docker and a system Compose plugin to exercise the real clients against a temporary loopback HTTP server. Set COMPOSE_PLUGIN to an absolute plugin path for a user-local installation. Omit both variables to skip Compose. The test isolates Docker configuration and requires no daemon.
+
+On a dedicated Apple Silicon test machine with both services running, use `scripts/live.sh apple` and `scripts/live.sh orb`. These commands may download Alpine, launch disposable containers and remove only their own named test containers. Set TEST_IMAGE to a trusted Alpine image digest for a reproducible run. Use a separate machine for release testing. The hosted checks do not test virtualization.
+
+See [release criteria](RELEASE.md) before deployment.
+
+## Development preview
+
+The optional macOS arm64 preview contains a cross-compiled binary. It has not passed live Mac testing, Developer ID signing or notarization. Prefer a native build from reviewed source. Do not bypass macOS security prompts. If present, SHA256SUMS covers the preview executable and can detect accidental corruption with `shasum -a 256 -c SHA256SUMS` before rebuilding. It does not authenticate the publisher.
+
+Maintainers can run `scripts/package.sh /absolute/output/directory` from a clean checkout after verification to archive tracked source. An optional second argument points to a previously built Apple Silicon binary from the same commit. Always test the archived build separately.

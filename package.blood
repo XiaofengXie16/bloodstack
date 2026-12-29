@@ -1,0 +1,6 @@
+Package {
+    name: "bloodstack"
+    version: "0.3.0"
+    entry: "bloodstack.main"
+    ffi: .Some { value: Ffi { symbols: ["execve"] } }
+}

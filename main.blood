@@ -1,0 +1,129 @@
+namespace bloodstack
+
+fn help_text() -> str {
+    "BloodStack 0.3.0\nUsage: bloodstack ps\n       bloodstack apple|orb list [--all]\n       bloodstack apple|orb run IMAGE [COMMAND ...]\n       bloodstack apple|orb launch NAME IMAGE [COMMAND ...]\n       bloodstack apple|orb shell NAME [SHELL]\n       bloodstack apple|orb exec NAME COMMAND [ARG ...]\n       bloodstack apple|orb start|stop|logs|inspect|rm NAME\n       bloodstack orb compose ARGS...\nRun removes the container on exit. Launch detaches and keeps it.\n"
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes(help_text())?
+    return 2
+}
+
+fn operand(value: str) -> bool {
+    value != "" && !value.starts_with("-")
+}
+
+fn valid(args: Vec<str>) -> bool {
+    let n = args.len()
+    if n < 2 || (args[0] != "apple" && args[0] != "orb") { return false }
+    let action = args[1]
+    if action == "list" { return n == 2 || (n == 3 && args[2] == "--all") }
+    if action == "compose" { return args[0] == "orb" && n >= 3 }
+    if n < 3 || !operand(args[2]) { return false }
+    if action == "run" { return true }
+    if action == "shell" { return n == 3 || (n == 4 && operand(args[3])) }
+    if action == "launch" || action == "exec" { return n >= 4 && operand(args[3]) }
+    n == 3 && (action == "start" || action == "stop" || action == "logs" || action == "inspect" || action == "rm")
+}
+
+fn invoke(backend: str, action: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
+    let apple = backend == "apple"
+    let program = if apple { "container" } else { "docker" }
+    let cmd = std.sys.command(program)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    if !apple {
+        cmd.args.push("--context")
+        cmd.args.push("orbstack")
+    }
+    if action == "list" {
+        cmd.args.push(if apple { "list" } else { "ps" })
+        if args.len() == 3 { cmd.args.push("--all") }
+    } else if action == "shell" {
+        cmd.args.push("exec")
+        cmd.args.push("--interactive")
+        cmd.args.push("--tty")
+        cmd.args.push(args[2].clone())
+        cmd.args.push(if args.len() == 4 { args[3].clone() } else { "/bin/sh" })
+    } else if action == "launch" {
+        cmd.args.push("run")
+        cmd.args.push("--detach")
+        cmd.args.push("--name")
+        for i in 2..args.len() { cmd.args.push(args[i].clone()) }
+    } else {
+        if apple && action == "rm" {
+            cmd.args.push("delete")
+        } else if !apple && action == "inspect" {
+            cmd.args.push("container")
+            cmd.args.push("inspect")
+        } else {
+            cmd.args.push(action.clone())
+        }
+        if action == "run" { cmd.args.push("--rm") }
+        for i in 2..args.len() { cmd.args.push(args[i].clone()) }
+    }
+    // Replace the frontend so signals, pipes and terminal ownership reach the CLI.
+    // Combined listing is the one operation that must return to this process.
+    if args[0] != "ps" {
+        let path = match std.sys.which(program, .BinaryOnly) {
+            .Some(value) => value
+            .None => {
+                std.sys.Stdio.write_err_bytes("Cannot find $program on PATH.\n")?
+                return 127
+            }
+        }
+        let argv: Vec<str> = Vec.new()
+        argv.push(program.clone())
+        for arg in cmd.args { argv.push(arg.clone()) }
+        std.sys.exec_replace(path, argv, std.sys.Env.snapshot()) catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.write_err_bytes("Cannot execute $program (errno $code).\n")?
+                return 126
+            }
+        }
+        return 126
+    }
+    cmd.timeout_ns = 10000000000
+    let result = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut {
+                std.sys.Stdio.write_err_bytes("$program listing exceeded 10 seconds.\n")?
+                return 124
+            }
+            std.sys.Stdio.write_err_bytes("Unable to launch $program. Check the installation and PATH.\n")?
+            return 127
+        }
+    }
+    if result.timed_out {
+        std.sys.Stdio.write_err_bytes("$program listing exceeded 10 seconds.\n")?
+        return 124
+    }
+    match result.status {
+        .Code { code } => code
+        .Signal { number } => if number <= 127 { 128 + number } else { 1 }
+        .Unknown => 1
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.ProcSys } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--help" {
+            std.sys.Stdio.write_out(help_text())?
+            return 0
+        }
+        if args.len() == 1 && args[0] == "--version" {
+            std.sys.Stdio.write_out("0.3.0\n")?
+            return 0
+        }
+        if args.len() == 1 && args[0] == "ps" {
+            std.sys.Stdio.write_out("Apple Container\n")?
+            let first = invoke("apple", "list", args)?
+            std.sys.Stdio.write_out("OrbStack\n")?
+            let second = invoke("orb", "list", args)?
+            return if first != 0 { first } else { second }
+        }
+        if !valid(args) { return usage()? }
+        return invoke(args[0], args[1], args)?
+    }
+}
