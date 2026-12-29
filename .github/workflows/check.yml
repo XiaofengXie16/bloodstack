@@ -33,6 +33,7 @@ jobs:
       - run: scripts/check.sh
       - run: python3 scripts/process_test.py
       - run: python3 scripts/socket_test.py
+      - run: python3 -B scripts/verify_mac_test.py
       - name: Measure CLI overhead
         run: python3 scripts/benchmark.py noop --pairs 101
       - name: Docker CLI and Compose contracts

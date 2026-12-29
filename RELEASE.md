@@ -1,6 +1,6 @@
 # Release criteria
 
-v0.3.0 is a development snapshot. The supported interface is non-interactive CLI routing. It requires existing runtimes. Production approval is pending.
+v0.3.0 is a development snapshot. The preview supports CLI routing and native read-only Docker listings. It requires existing runtimes. Production approval is pending.
 
 For each release candidate, record the commit, date, hardware, macOS, Blood, Apple Container, OrbStack, Docker and Compose versions. Attach redacted logs to the release review. Use only dedicated test contexts and non-sensitive images.
 

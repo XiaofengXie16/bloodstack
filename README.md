@@ -88,3 +88,13 @@ The experimental client requires an unchunked HTTP/1.x response and closes the c
 ### Native container rows
 
 `./bloodstack list --socket /absolute/path/to/docker.sock` prints tab-separated ID, primary name, image and state, one record per line with no heading. Append `--all` to this command or to `ids` to include stopped containers. These are raw Docker API fields. Image and name rendering can differ from Docker's display conventions for aliases and digest-only images. Native listing rejects non-printable and non-ASCII fields. Use `orb list` for Docker's standard display.
+
+## Real Mac integration run
+
+On a dedicated Apple Silicon Mac with macOS 26+, use a clean checkout with Blood 0.0.26, Python 3.9+, Xcode command line tools, Docker CLI and Compose. Start Apple Container and OrbStack first. The verifier expects /Applications/OrbStack.app and the default local OrbStack socket under ~/.orbstack/run. Run from the repository root.
+
+```sh
+python3 -B scripts/verify_mac.py
+```
+
+This builds the current revision, tests failure handling, runs each backend lifecycle twice, checks Compose and verifies both native listing commands. It may download Alpine and BusyBox and temporarily publish a port on loopback. It does not purge existing images, so the first run can be cached. It does not start or stop the engines. The private temporary directory printed at startup contains checks.json with versions, check results and durations. The script does not upload reports. Review the file before sharing. An interrupted or failed check must be investigated before retrying. See RELEASE.md for remaining manual checks.
