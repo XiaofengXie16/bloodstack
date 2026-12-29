@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 METRICS = ("wall_ms", "cpu_ms", "peak_mib")
 # Absolute allowances for the upper confidence bound on median overhead.
-LIMITS = {"ids": (0, 0, 0), "noop": (6, 4, 6), "list": (10, 6, 8), "run": (45, 12, 10)}
+LIMITS = {"rows": (0, 0, 0), "ids": (0, 0, 0), "noop": (6, 4, 6), "list": (10, 6, 8), "run": (45, 12, 10)}
 MEDIAN = statistics.median
 
 
@@ -77,17 +77,17 @@ def compare(case, direct, wrapper, env, count):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("backend", choices=["noop", "orb", "apple", "ids"])
+    ap.add_argument("backend", choices=["noop", "orb", "apple", "ids", "rows"])
     ap.add_argument("--pairs", default=31, type=int)
     ap.add_argument("--require-advantage", action="store_true")
     ap.add_argument("--against", choices=["apple", "orb", "desktop-linux", "colima"])
     ap.add_argument("--socket", type=Path)
     args = ap.parse_args()
-    if args.backend == "ids":
+    if args.backend in ("ids", "rows"):
         if not args.socket or not args.socket.is_absolute() or args.against:
-            ap.error("ids requires --socket /absolute/path and uses the same socket for docker ps -q")
+            ap.error("native comparisons require --socket /absolute/path")
     elif args.socket:
-        ap.error("--socket requires ids")
+        ap.error("--socket requires ids or rows")
     if not 21 <= args.pairs <= 501:
         ap.error("use 21 to 501 pairs")
     if (args.require_advantage or args.against) and args.backend == "noop":
@@ -101,16 +101,21 @@ def main():
         env["BS_METER"] = str(Path(tmp) / "meter")
         subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror", str(ROOT / "scripts/meter.c"),
                         "-o", env["BS_METER"]], check=True)
-        if args.backend == "ids":
+        if args.backend in ("ids", "rows"):
             direct = ["docker", "--host", "unix://" + str(args.socket), "ps", "-q"]
             native = [cli, "ids", "--socket", str(args.socket)]
+            if args.backend == "rows":
+                native[1] = "list"
+                direct[-1:] = ["--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}"]
             for key in ["DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION"]:
                 env.pop(key, None)
             expected = subprocess.check_output(direct, env=env, timeout=10)
             actual = subprocess.check_output(native, env=env, timeout=10)
+            if args.backend == "rows":
+                expected = b"".join(b"\t".join(line.split()) + b"\n" for line in expected.splitlines())
             if not expected.strip() or actual != expected:
-                raise RuntimeError("need a stable nonempty workload with identical IDs")
-            cases = [("ids", direct, native)]
+                raise RuntimeError("need a stable nonempty workload with identical rows")
+            cases = [(args.backend, direct, native)]
         elif args.backend == "noop":
             stub = Path(tmp) / "container"
             stub.symlink_to(shutil.which("true") or "/usr/bin/true")

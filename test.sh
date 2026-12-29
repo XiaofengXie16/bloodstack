@@ -75,5 +75,5 @@ check 0 'container <exec> <--interactive> <--tty> <demo> </bin/bash>' apple shel
 check 2 '' apple shell demo --all
 check 127 '' orb list
 check 2 '' ids --socket relative
-check 2 '' ids --socket /tmp/demo --all
+check 2 '' ids --socket /tmp/demo --unknown
 check 1 '' ids --socket "$tmp/absent"

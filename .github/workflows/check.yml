@@ -53,7 +53,7 @@ jobs:
       - name: Require measured advantage on release tags
         if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/v')
         run: python3 scripts/benchmark.py orb --require-advantage
-      - name: Require native ID listing to beat docker ps -q by 20 percent
+      - name: Require IDs and container rows to beat direct Docker by 20 percent
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -61,3 +61,8 @@ jobs:
           docker --context orbstack run --rm -d --name "$name" alpine:3.22 sleep 120
           trap 'docker --context orbstack rm -f "$name"' EXIT
           python3 scripts/benchmark.py ids --socket /var/run/docker.sock --require-advantage
+          python3 scripts/benchmark.py rows --socket /var/run/docker.sock --require-advantage
+          docker --context orbstack create --name "$name-stopped" alpine:3.22 true
+          trap 'docker --context orbstack rm -f "$name" "$name-stopped"' EXIT
+          ./bloodstack list --socket /var/run/docker.sock --all | grep -F "$name-stopped"
+          diff <(docker --context orbstack ps -aq | sort) <(./bloodstack ids --socket /var/run/docker.sock --all | sort)

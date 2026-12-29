@@ -1,7 +1,7 @@
 namespace bloodstack
 
 fn help_text() -> str {
-    "BloodStack 0.3.0\nUsage: bloodstack ps\n       bloodstack ids --socket /absolute/path/to/docker.sock\n       bloodstack apple|orb list [--all]\n       bloodstack apple|orb run IMAGE [COMMAND ...]\n       bloodstack apple|orb launch NAME IMAGE [COMMAND ...]\n       bloodstack apple|orb shell NAME [SHELL]\n       bloodstack apple|orb exec NAME COMMAND [ARG ...]\n       bloodstack apple|orb start|stop|logs|inspect|rm NAME\n       bloodstack orb compose ARGS...\nRun removes the container on exit. Launch detaches and keeps it.\n"
+    "BloodStack 0.3.0\nUsage: bloodstack ps\n       bloodstack ids|list --socket /absolute/path/to/docker.sock [--all]\n       bloodstack apple|orb list [--all]\n       bloodstack apple|orb run IMAGE [COMMAND ...]\n       bloodstack apple|orb launch NAME IMAGE [COMMAND ...]\n       bloodstack apple|orb shell NAME [SHELL]\n       bloodstack apple|orb exec NAME COMMAND [ARG ...]\n       bloodstack apple|orb start|stop|logs|inspect|rm NAME\n       bloodstack orb compose ARGS...\nRun removes the container on exit. Launch detaches and keeps it.\n"
 }
 
 fn usage() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -123,8 +123,9 @@ pub fn main() -> u8 needs { std.sys.ProcSys } fails { std.sys.IoError } {
             let second = invoke("orb", "list", args)?
             return if first != 0 { first } else { second }
         }
-        if args.len() == 3 && args[0] == "ids" && args[1] == "--socket" && args[2].starts_with("/") {
-            return ids(args[2]) catch {
+        let native_args = args.len() == 3 || (args.len() == 4 && args[3] == "--all")
+        if native_args && (args[0] == "ids" || args[0] == "list") && args[1] == "--socket" && args[2].starts_with("/") {
+            return native_list(args[2], ListOptions { detailed: args[0] == "list", all: args.len() == 4 }) catch {
                 std.sys.IoError { kind, .. } => {
                     if kind is .TimedOut {
                         std.sys.Stdio.write_err_bytes("Docker API response timed out.\n")?

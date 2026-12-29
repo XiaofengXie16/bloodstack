@@ -34,3 +34,5 @@ These measurements exclude persistent daemons and VM CPU and memory. They do not
 ## Native ID listing
 
 On every Linux CI run a dedicated check requires the native ID operation to beat direct Docker by 20% on all three metrics. The check starts a disposable Alpine service, compares nonempty output byte-for-byte, then measures 31 randomized pairs against the same socket. Reproduce with a stable running container and `python3 scripts/benchmark.py ids --socket /var/run/docker.sock --require-advantage`. This check covers ID listing alone. A win says nothing about container startup or VM overhead.
+
+Native row listing also has a 20% gate. Run `python3 scripts/benchmark.py rows --socket /var/run/docker.sock --require-advantage`. The direct command selects the same four fields with Docker's format option. Only whitespace between columns is normalized before comparing the output on a stable fixture. CI then creates a stopped container and checks that both native commands include it when requested.

@@ -84,3 +84,7 @@ See [benchmark methodology and gates](BENCHMARKS.md) for CI budgets and local co
 `./bloodstack ids --socket /absolute/path/to/docker.sock` prints the 12-character IDs of running containers, like `docker ps -q`. Use a trusted local Docker Engine socket. This read-only command sends a single Docker API v1.44 request in Blood, without invoking the Docker CLI. It ignores the default Docker context. Check the socket path with `docker context inspect orbstack` and remove the unix:// prefix. Apple Container uses a different interface.
 
 The experimental client requires an unchunked HTTP/1.x response and closes the connection after each request. It limits the response to 8 MiB and waits up to three seconds for response data after connecting. It rejects invalid or incomplete IDs instead of returning partial output. The regular list command continues to use the backend CLI.
+
+### Native container rows
+
+`./bloodstack list --socket /absolute/path/to/docker.sock` prints tab-separated ID, primary name, image and state, one record per line with no heading. Append `--all` to this command or to `ids` to include stopped containers. These are raw Docker API fields. Image and name rendering can differ from Docker's display conventions for aliases and digest-only images. Native listing rejects non-printable and non-ASCII fields. Use `orb list` for Docker's standard display.
