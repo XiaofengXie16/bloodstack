@@ -18,7 +18,7 @@ printf '%s' "$project" >index.html
 cat >compose.yaml <<'YAML'
 services:
   web:
-    image: alpine:3.22
+    image: busybox:1.37.0
     command: ["httpd", "-f", "-h", "/www"]
     volumes:
       - ./index.html:/www/index.html:ro
