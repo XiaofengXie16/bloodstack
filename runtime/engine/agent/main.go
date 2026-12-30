@@ -262,29 +262,24 @@ func setClock(text string) {
 		syscall.Settimeofday(&tv)
 	}
 	if clockSet {
-		keepAddress(behind)
+		keepAddress(behind > time.Second)
 	}
 	clockSet = true
 }
 
 // macOS gives an address for an hour, and later perhaps to another VM. udhcpc renews it after half an hour,
-// but its timer stands still while the Mac sleeps. The guest's clock does too, so it tells how long that was.
-func keepAddress(slept time.Duration) {
+// but its timer stands still while the Mac sleeps, so renew after every sleep. Open connections survive that.
+// If the address was lost, macOS does not answer, and udhcpc asks for another one after 12 seconds.
+func keepAddress(slept bool) {
 	const pidfile = "/run/udhcpc.pid"
 	text, _ := os.ReadFile(pidfile)
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
 	name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-	if string(name) == "udhcpc\n" {
-		if slept < 30*time.Minute {
-			if slept > time.Second {
-				syscall.Kill(pid, syscall.SIGUSR1) // Renew. Open connections survive.
-			}
-			return
-		}
-		// The address may be lost. macOS does not answer a renewal then, so ask for a new one.
-		syscall.Kill(pid, syscall.SIGKILL)
+	if string(name) != "udhcpc\n" { // It died. Another process may have its number now.
+		go exec.Command("udhcpc", "-b", "-p", pidfile, "-i", "eth0").Run()
+	} else if slept {
+		syscall.Kill(pid, syscall.SIGUSR1)
 	}
-	go exec.Command("udhcpc", "-b", "-p", pidfile, "-i", "eth0").Run()
 }
 
 // Control channel: the host sends the time or a shutdown request, the guest sends ports.
