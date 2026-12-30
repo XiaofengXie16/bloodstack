@@ -6,6 +6,7 @@ depends on where BuildKit keeps finished layers, so every surprise here only mea
 from datetime import datetime, timezone
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -16,6 +17,17 @@ import archive
 
 OUTPUT = "type=image,compression=uncompressed,oci-mediatypes=true"
 SILENCE = 5  # Seconds without any data before giving up.
+
+
+def suits(recipe, build_args):
+    """Guess from the Dockerfile whether the store will have every layer. A wrong guess only costs time."""
+    text = recipe.read_text(errors="replace")
+    if "SOURCE_DATE_EPOCH" in text + " ".join(build_args):
+        return False  # Only the export gives an image its own time.
+    # BuildKit leaves the layers of a base image in the registry until a step changes files on top of them.
+    stage = re.split(r"(?im)^[ \t]*FROM[ \t]+", text)[-1]
+    steps = re.findall(r"(?im)^[ \t]*(?:RUN|COPY|ADD|WORKDIR)[ \t].*", stage)
+    return stage.split()[:1] == ["scratch"] or any("--link" not in step for step in steps)
 
 
 class Missing(Exception):

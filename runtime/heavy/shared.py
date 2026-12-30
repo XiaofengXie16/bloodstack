@@ -161,11 +161,12 @@ def start(folder, kernel, env, base, config):
             os.close(lock)
 
 
-def build(state, context, recipe, attributes, build_args, kernel, env, base, finished=None):
+def build(state, context, recipe, attributes, build_args, kernel, env, base, direct=None):
     """Return the log lines of one build in the shared VM, or None if the store is not available.
 
-    The client keeps its files in state, a new folder that the caller removes. After a good build, finished
-    gets the builder's folder and the client's answer, while the builder still cannot stop.
+    The client keeps its files in state, a new folder that the caller removes. If the builder has a layer port,
+    direct replaces the attributes and names a function. After a good build it gets the builder's folder and the
+    client's answer, while the builder still cannot stop.
     """
     folder = cache_folder()
     config = settings(kernel, env, base)
@@ -187,6 +188,9 @@ def build(state, context, recipe, attributes, build_args, kernel, env, base, fin
         time.sleep(0.02)
     if b"different" in accepted:
         print("Other builds are using the builder with different VM settings. Joining them.", flush=True)
+    finished = None
+    if direct and (folder / "layers.sock").exists():
+        attributes, finished = direct
     return run_client(session, folder, state, context, recipe, attributes, build_args, finished)
 
 

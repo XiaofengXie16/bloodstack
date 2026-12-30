@@ -73,6 +73,19 @@ class Store:
                     pass
 
 
+def guesses():
+    with tempfile.TemporaryDirectory() as tmp:
+        recipe = Path(tmp) / "Dockerfile"
+        for text, args, wanted in (
+                ("FROM a\nCOPY f /f\n", (), True), ("from a\n  run x\n", (), True), ("FROM a\nWORKDIR /x\nCOPY --link f /f\n", (), True),
+                ("FROM a\nCOPY --link f /f\n", (), False), ("FROM a\nENV A=1\n", (), False), ("FROM a AS b\nRUN x\nFROM c\nCMD x\n", (), False),
+                ("FROM a AS b\nRUN x\nFROM scratch\nCOPY --link --from=b / /\n", (), True), ("", (), False),
+                ("FROM a\nCOPY f /f\n", ("SOURCE_DATE_EPOCH=1",), False), ("ARG SOURCE_DATE_EPOCH=1\nFROM a\nRUN x\n", (), False)):
+            recipe.write_text(text)
+            assert direct.suits(recipe, args) == wanted, text
+    passed("Dockerfiles that leave base layers in the registry are recognized")
+
+
 def offline():
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         tmp = Path(tmp)
@@ -181,14 +194,30 @@ def online():
             text, _ = process.communicate(timeout=120)
             if process.returncode:
                 sys.exit(f"FAIL {text[-3000:]}")
-            assert ("Using BuildKit's export" in text) == export, text[-1500:]
+            assert text.count("BS_BUILD_BEGIN") == (2 if export else 1) and ("Using BuildKit's export" in text) == export, text[-1500:]
             with tarfile.open(process.output) as file:
                 files = {m.name: file.extractfile(m).read() for m in file if m.isfile()}
             for name, data in files.items():
                 assert not name.startswith("blobs/") or hashlib.sha256(data).hexdigest() == name.rpartition("/")[2]
-            entry, = json.loads(files["manifest.json"])
-            assert (process.folder / "big/note").read_bytes() in gzip.decompress(files[entry["Layers"][0]])
+            if (process.folder / "big/note").exists():
+                entry, = json.loads(files["manifest.json"])
+                assert (process.folder / "big/note").read_bytes() in gzip.decompress(files[entry["Layers"][0]])
             return files
+
+        def compare(folder):
+            """Build with the port, with every layer kept, and without the port and any kept layer. Return the archive."""
+            results = [end(begin(folder)), end(begin(folder))]
+            (cache / "layers.sock").rename(cache / "away.sock")
+            for path in (*cache.glob("layers/blobs/sha256/*"), *cache.glob("layers/gzip/*")):
+                path.unlink()
+            results.append(end(begin(folder)))
+            (cache / "away.sock").rename(cache / "layers.sock")
+            for files in results:
+                index = json.loads(files["index.json"])
+                assert len(index["manifests"][0]["annotations"].pop("org.opencontainers.image.created")) == 20
+                files["index.json"] = json.dumps(index)
+                assert list(files) == list(results[0]) and files == results[0]
+            return results[0]
 
         def during(process):
             """Return once a layer is on its way to the Mac."""
@@ -213,22 +242,21 @@ def online():
             raise SystemExit("FAIL a process of a stopped build is still there")
 
         try:
-            one = project("one")
-            files = end(begin(one))
-            # The same build without the port must give the same archive.
-            (cache / "layers.sock").rename(cache / "away.sock")
-            for path in cache.glob("layers/*/**/*"):
-                if path.is_file():
-                    path.unlink()
-            other = end(begin(one), export=True)
-            (cache / "away.sock").rename(cache / "layers.sock")
-            times = []
-            for each in (files, other):
-                index = json.loads(each["index.json"])
-                times.append(index["manifests"][0]["annotations"].pop("org.opencontainers.image.created"))
-                each["index.json"] = json.dumps(index)
-            assert list(files) == list(other) and files == other and all(len(t) == 20 for t in times), times
-            passed("a first build takes its layers directly, and without the port the archive is the same")
+            compare(project("one"))
+            passed("a first build takes its layers directly, and the archive is the same with kept layers and without the port")
+
+            kinds = tmp / "kinds"
+            (kinds / "root").mkdir(parents=True)
+            with open(shared.binaries / "heavy/builder.cpio", "rb") as file:
+                subprocess.run(["cpio", "-idm", "bin/busybox", "lib/ld-musl-*"], stdin=file, cwd=kinds / "root", stderr=subprocess.DEVNULL)
+            base = 'FROM scratch AS tools\nCOPY root/ /\nRUN ["/bin/busybox", "--install", "-s", "/bin"]\nRUN echo made >/made; rm /bin/vi\n'
+            for name, text, count in (("steps", base + "RUN true\nRUN true\n", 5), ("copies", base + "FROM scratch\nCOPY --from=tools /made /made\n"
+                                      "COPY --from=tools /bin /bin\nCOPY --link Dockerfile /linked\n", 3), ("empty", "FROM scratch\nENV A=1\n", 0)):
+                (kinds / "Dockerfile").write_text(text)
+                files = compare(kinds)
+                names = json.loads(files["manifest.json"])[0]["Layers"] or []
+                assert len(names) == count and (name != "steps" or names[-1] == names[-2]), names
+                passed(f"equal archives for {name}: {count} layers, {len(set(names))} different")
 
             for count in (2, 4):
                 group = [begin(project(f"many{count}-{i // 2 if count == 4 else i}" if i else f"many{count}")) for i in range(count)]
@@ -280,6 +308,7 @@ def online():
             subprocess.run([sys.executable, root / "runtime/heavy/shared.py", "stop"], env=env)
 
 
+guesses()
 offline()
 if "--no-vm" not in sys.argv:
     online()

@@ -177,16 +177,14 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
             attributes = (f"type=oci,name={args.tag},tar=false,compression=uncompressed," +
                           '"dest=' + str(layers.export).replace('"', '""') + '"')
             level_now, arrived = int(level or 6), []
-            # An image with its own time gets that time in BuildKit's export only.
-            plain = "SOURCE_DATE_EPOCH" not in recipe.read_text(errors="replace") + " ".join(args.build_arg)
             for attempt in range(20):  # The first round takes layers directly. Each later one removes one damaged file.
                 (layers.export / "index.json").unlink(missing_ok=True)  # The client would add to it.
-                finished = None
-                if plain and not attempt:
-                    finished = lambda builder, answer: arrived.append(direct.fetch(layers, builder, answer, level_now))
+                straight = None
+                if not attempt and direct.suits(recipe, args.build_arg):
+                    straight = direct.OUTPUT, lambda builder, answer: arrived.append(direct.fetch(layers, builder, answer, level_now))
                 try:
-                    joined = shared.build(folder / f"client-{attempt}", context, recipe, direct.OUTPUT if finished else attributes,
-                                          args.build_arg, kernel, env, base, finished)
+                    joined = shared.build(folder / f"client-{attempt}", context, recipe, attributes, args.build_arg,
+                                          kernel, env, base, straight)
                 except OSError as error:  # For example a full disk.
                     raise SystemExit(f"Cannot open the build cache: {error}")
                 if not joined:
@@ -194,7 +192,7 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
                 with contextlib.closing(joined):  # Leaving early cancels the build before its folder is removed.
                     if not show(joined):
                         raise SystemExit(1)
-                if finished and not arrived[0]:
+                if not attempt and arrived == [False]:
                     continue
                 try:
                     ready = archive.write(layers, args.tag, level_now)
