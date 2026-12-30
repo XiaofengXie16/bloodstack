@@ -25,6 +25,9 @@ func readSome(_ fd: Int32, _ data: UnsafeMutableRawPointer, _ count: Int) -> Int
 let chunk = 256 << 10
 
 func toGuest(_ client: Int32, _ guest: Int32) {
+    // The framework's sockets hold 8 KiB by default. Its end is out of reach, but ours decides how much we can send ahead.
+    var ahead: Int32 = 1 << 20
+    setsockopt(guest, SOL_SOCKET, SO_SNDBUF, &ahead, 4)
     let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunk + 4, alignment: 16)
     defer { buffer.deallocate() }
     while true {
@@ -49,10 +52,18 @@ func toClient(_ guest: Int32, _ client: Int32) {
         var left = Int(UInt32(bigEndian: buffer.load(as: UInt32.self)))
         if left == 0 { shutdown(client, SHUT_WR); return }
         while left > 0 {
-            let n = readSome(guest, buffer, min(left, chunk))
-            if n == 0 { shutdown(client, SHUT_RDWR); return }
+            // Reads return 8 KiB at most, so join them. The guest has already sent the whole chunk,
+            // and the next one is never waited for, so this cannot hold back a slow stream.
+            let part = min(left, 128 << 10)
+            var n = 0
+            while n < part {
+                let more = readSome(guest, buffer + n, part - n)
+                if more == 0 { break }
+                n += more
+            }
             // A client that left early must not block the guest. Drain and discard.
             if open && !writeAll(client, buffer, n) { open = false; shutdown(client, SHUT_RDWR) }
+            if n < part { shutdown(client, SHUT_RDWR); return }
             left -= n
         }
     }
