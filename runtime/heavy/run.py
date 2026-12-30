@@ -148,7 +148,10 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
     joined = None
     if join:
         attributes = options[3].replace("dest=/export/", f"dest={output}/")
-        joined = shared.build(context, recipe, attributes, args.build_arg, kernel, env, base)
+        try:
+            joined = shared.build(context, recipe, attributes, args.build_arg, kernel, env, base)
+        except OSError as error:  # For example a full disk.
+            raise SystemExit(f"Cannot open the build cache: {error}")
     if joined:
         with contextlib.closing(joined):  # Leaving early cancels the build before its folder is removed.
             if not show(joined):
