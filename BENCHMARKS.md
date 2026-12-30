@@ -1,5 +1,30 @@
 # Performance verification
 
+## Docker engine against OrbStack
+
+One Apple M1 Max, 32 GB, December 29, 2026. Both engines were driven by the same Docker client, with 10 CPUs and about 16 GB each. Medians of seven rounds with alternating order. OrbStack stayed running throughout. [Samples](runtime/engine/results.json). Reproduce with `python3 runtime/engine/compare.py --rounds 7`.
+
+| Case | BloodStack | OrbStack | BloodStack wins |
+|---|---:|---:|---:|
+| Start and exit a container | 185 ms | 301 ms | 7/7 |
+| Run a command in a container | 53 ms | 47 ms | 1/7 |
+| Cached build | 448 ms | 348 ms | 3/7 |
+| Rebuild after an edit | 554 ms | 620 ms | 4/7 |
+| Bind mount: write 3,000 files | 900 ms | 500 ms | 0/7 |
+| Bind mount: read 3,000 files | 360 ms | 110 ms | 0/7 |
+| Bind mount: list and stat | 130 ms | 70 ms | 0/7 |
+| Bind mount: reread 512 MB | 20 ms | 50 ms | 7/7 |
+| Volume: write 1 GB and sync | 410 ms | 450 ms | 4/7 |
+| Volume: 300 fsyncs | 260 ms | 950 ms | 7/7 |
+| Container layer: 20,000 files | 300 ms | 370 ms | 7/7 |
+| Download 512 MB from a published port | 1,218 ms | 587 ms | 0/7 |
+
+- **Fsync is not a like-for-like win.** BloodStack asks macOS for `fsync`, which does not force the drive's own cache to flush. OrbStack's setting is unknown.
+- **OrbStack uses far less memory while containers run.** After an 8 GB job BloodStack's VM process held 8.9 GB and did not return it while awake. OrbStack's helper process showed a 161 MB footprint at a separate moment. With no containers BloodStack shuts its VM down, and the next `docker run` took 1.1 to 1.2 s.
+- **Cold blog build, tuned kernel against the Apple Container kernel:** 13.6 s against 15.0 s, winning 5 of 6 alternating pairs. The compile step did not change, and network time varies between runs.
+- **Cold Grafana build, unmodified recipe:** OrbStack won both pairs, 269.8 s against 279.0 s and 322.3 s against 343.1 s. The spread within each engine is larger than the gap.
+- **Repeat builds:** `vm build` on the blog fell from 14.4 s to 2.1 s once its store persisted.
+
 ## Start here for cold builds
 
 For runtime optimization, prioritize large, verified application builds. The results below were collected on one Apple Silicon Mac and committed in [d1bfe5d](https://github.com/XiaofengXie16/bloodstack/commit/d1bfe5dedc13a0f6c28902e96d0039cf3374e97a). Lower elapsed time is better.

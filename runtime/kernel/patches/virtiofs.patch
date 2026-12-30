@@ -1,0 +1,253 @@
+--- a/fs/fuse/virtio_fs.c
++++ b/fs/fuse/virtio_fs.c
+@@ -31,6 +31,14 @@
+ /* List of virtio-fs device instances and a lock for the list. Also provides
+  * mutual exclusion in device removal and mounting path
+  */
++/*
++ * How long a synchronous caller polls for its reply before sleeping. Replies
++ * usually arrive sooner than an interrupt, its acknowledgement and a wakeup.
++ */
++static unsigned int poll_us = 60;
++module_param(poll_us, uint, 0644);
++MODULE_PARM_DESC(poll_us, "Microseconds to poll for a synchronous reply (0 disables)");
++
+ static DEFINE_MUTEX(virtio_fs_mutex);
+ static LIST_HEAD(virtio_fs_instances);
+ 
+@@ -54,6 +62,7 @@
+ 	struct work_struct dispatch_work;
+ 	struct fuse_dev *fud;
+ 	bool connected;
++	unsigned int pollers;	/* Tasks polling for replies, protected by ->lock */
+ 	long in_flight;
+ 	struct completion in_flight_zero; /* No inflight requests */
+ 	struct kobject *kobj;
+@@ -774,6 +783,22 @@
+ 	args = req->args;
+ 	copy_args_from_argbuf(args, req);
+ 
++	/*
++	 * These name a file by node, so ENOENT means it was replaced behind our
++	 * cached dentry, as when an editor saves by renaming. ESTALE makes the
++	 * VFS look the name up again and retry.
++	 */
++	if (req->out.h.error == -ENOENT) {
++		switch (req->in.h.opcode) {
++		case FUSE_OPEN:
++		case FUSE_OPENDIR:
++		case FUSE_GETATTR:
++		case FUSE_SETATTR:
++		case FUSE_READLINK:
++			req->out.h.error = -ESTALE;
++		}
++	}
++
+ 	if (args->out_pages && args->page_zeroing) {
+ 		len = args->out_args[args->out_numargs - 1].size;
+ 		ap = container_of(args, typeof(*ap), args);
+@@ -828,7 +853,8 @@
+ 			list_move_tail(&req->list, &reqs);
+ 			spin_unlock(&fpq->lock);
+ 		}
+-	} while (!virtqueue_enable_cb(vq));
++		/* The last poller enables callbacks when it leaves */
++	} while (!fsvq->pollers && !virtqueue_enable_cb(vq));
+ 	spin_unlock(&fsvq->lock);
+ 
+ 	/* End requests */
+@@ -895,6 +921,44 @@
+ }
+ 
+ /* Virtqueue interrupt handler */
++/*
++ * The caller of a synchronous request holds a reference and is about to wait,
++ * so it can reap completions itself with callbacks off.
++ */
++static void virtio_fs_poll_reply(struct virtio_fs_vq *fsvq, struct fuse_req *req)
++{
++	u64 end = ktime_get_ns() + (u64)READ_ONCE(poll_us) * NSEC_PER_USEC;
++
++	while (!test_bit(FR_FINISHED, &req->flags)) {
++		virtio_fs_requests_done_work(&fsvq->done_work);
++		if (test_bit(FR_FINISHED, &req->flags) || need_resched() ||
++		    ktime_get_ns() > end)
++			break;
++		for (int i = 0; i < 8; i++)
++			cpu_relax();
++	}
++}
++
++static void virtio_fs_poll_begin(struct virtio_fs_vq *fsvq)
++{
++	spin_lock(&fsvq->lock);
++	fsvq->pollers++;
++	virtqueue_disable_cb(fsvq->vq);
++	spin_unlock(&fsvq->lock);
++}
++
++static void virtio_fs_poll_end(struct virtio_fs_vq *fsvq)
++{
++	bool last;
++
++	spin_lock(&fsvq->lock);
++	last = !--fsvq->pollers;
++	spin_unlock(&fsvq->lock);
++	/* Reap anything that arrived meanwhile and turn callbacks back on */
++	if (last)
++		virtio_fs_requests_done_work(&fsvq->done_work);
++}
++
+ static void virtio_fs_vq_done(struct virtqueue *vq)
+ {
+ 	struct virtio_fs_vq *fsvq = vq_to_fsvq(vq);
+@@ -1479,6 +1543,7 @@
+ 	unsigned int queue_id;
+ 	struct virtio_fs *fs;
+ 	struct virtio_fs_vq *fsvq;
++	bool poll;
+ 	int ret;
+ 
+ 	fuse_request_assign_unique(fiq, req);
+@@ -1495,7 +1560,17 @@
+ 		 queue_id);
+ 
+ 	fsvq = &fs->vqs[queue_id];
++	/* Background requests may be freed on completion, or sent under a lock */
++	poll = READ_ONCE(poll_us) && !test_bit(FR_BACKGROUND, &req->flags) &&
++	       test_bit(FR_ISREPLY, &req->flags);
++	if (poll)
++		virtio_fs_poll_begin(fsvq);
+ 	ret = virtio_fs_enqueue_req(fsvq, req, false, GFP_ATOMIC);
++	if (poll) {
++		if (!ret)
++			virtio_fs_poll_reply(fsvq, req);
++		virtio_fs_poll_end(fsvq);
++	}
+ 	if (ret < 0) {
+ 		if (ret == -ENOSPC) {
+ 			/*
+@@ -1698,6 +1773,8 @@
+ 	fc->release = fuse_free_conn;
+ 	fc->delete_stale = true;
+ 	fc->auto_submounts = true;
++	fc->no_flush_ro = true;
++	fc->open_revalidate = true;
+ 	fc->sync_fs = true;
+ 	fc->use_pages_for_kvec_io = true;
+ 
+@@ -1719,7 +1796,11 @@
+ 			return err;
+ 		}
+ 
+-		sb->s_flags |= SB_ACTIVE;
++	/*
++	 * Only this guest sets file capabilities, so remember their absence
++	 * instead of asking before every write.
++	 */
++	sb->s_flags |= SB_ACTIVE | SB_NOSEC;
+ 	}
+ 
+ 	WARN_ON(fsc->root);
+--- a/fs/fuse/file.c
++++ b/fs/fuse/file.c
+@@ -288,7 +288,9 @@
+ 	if (!err) {
+ 		if (is_truncate)
+ 			truncate_pagecache(inode, 0);
+-		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
++		else if (!(ff->open_flags & FOPEN_KEEP_CACHE) &&
++			 !(fc->open_revalidate &&
++			   fuse_revalidate_pages(inode, file)))
+ 			invalidate_inode_pages2(inode->i_mapping);
+ 	}
+ out_unlock:
+@@ -474,6 +476,14 @@
+ 	if (ff->open_flags & FOPEN_NOFLUSH && !fm->fc->writeback_cache)
+ 		return 0;
+ 
++	/*
++	 * With locks handled locally there is nothing for the server to do
++	 * when a descriptor that cannot write is closed.
++	 */
++	if (fm->fc->no_flush_ro && fm->fc->no_lock &&
++	    !(file->f_mode & FMODE_WRITE))
++		return 0;
++
+ 	err = write_inode_now(inode, 1);
+ 	if (err)
+ 		return err;
+--- a/fs/fuse/dir.c
++++ b/fs/fuse/dir.c
+@@ -1390,6 +1390,37 @@
+ 	return err;
+ }
+ 
++/*
++ * Called on open. Returns true if cached pages still match the file on the
++ * server. The stamp is never newer than the pages read after it was taken, so a
++ * change can only cause a needless reread, never stale data.
++ */
++bool fuse_revalidate_pages(struct inode *inode, struct file *file)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	struct kstat stat = {};
++	bool same = false;
++
++	if (!inode->i_mapping->nrpages) {
++		stat.mtime = inode_get_mtime(inode);
++		stat.ctime = inode_get_ctime(inode);
++		stat.size = i_size_read(inode);
++	} else if (fuse_do_getattr(&nop_mnt_idmap, inode, &stat, file)) {
++		return false;
++	}
++
++	spin_lock(&fi->lock);
++	if (inode->i_mapping->nrpages)
++		same = fi->cached_size == stat.size &&
++		       timespec64_equal(&fi->cached_mtime, &stat.mtime) &&
++		       timespec64_equal(&fi->cached_ctime, &stat.ctime);
++	fi->cached_size = stat.size;
++	fi->cached_mtime = stat.mtime;
++	fi->cached_ctime = stat.ctime;
++	spin_unlock(&fi->lock);
++	return same;
++}
++
+ int fuse_update_attributes(struct inode *inode, struct file *file, u32 mask)
+ {
+ 	return fuse_update_get_attr(&nop_mnt_idmap, inode, file, NULL, mask, 0);
+--- a/fs/fuse/fuse_i.h
++++ b/fs/fuse/fuse_i.h
+@@ -112,6 +112,10 @@
+ 	/** Inode data */
+ 	struct inode inode;
+ 
++	/** Attributes the page cache was last validated against */
++	struct timespec64 cached_mtime, cached_ctime;
++	loff_t cached_size;
++
+ 	/** Unique ID, which identifies the inode between userspace
+ 	 * and kernel */
+ 	u64 nodeid;
+@@ -728,6 +732,12 @@
+ 	/** Is flush not implemented by fs? */
+ 	unsigned no_flush:1;
+ 
++	/** Skip flush on files opened only for reading */
++	unsigned no_flush_ro:1;
++
++	/** Keep cached pages across opens while attributes are unchanged */
++	unsigned open_revalidate:1;
++
+ 	/** Is setxattr not implemented by fs? */
+ 	unsigned no_setxattr:1;
+ 
+@@ -1333,6 +1343,7 @@
+ void fuse_update_ctime(struct inode *inode);
+ 
+ int fuse_update_attributes(struct inode *inode, struct file *file, u32 mask);
++bool fuse_revalidate_pages(struct inode *inode, struct file *file);
+ 
+ void fuse_flush_writepages(struct inode *inode);
+ 

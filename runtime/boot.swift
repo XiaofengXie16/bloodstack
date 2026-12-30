@@ -68,12 +68,13 @@ final class Guest: NSObject, VZVirtualMachineDelegate {
         let payload = Data(script.utf8).base64EncodedString()
         guard serving || payload.count <= 1500 else { exit(2) }
         let config = VZVirtualMachineConfiguration()
+        let extra = ProcessInfo.processInfo.environment["BS_KERNEL_ARGS"].map { " " + $0 } ?? ""
         let loader = VZLinuxBootLoader(kernelURL: URL(fileURLWithPath: args[1]))
         loader.initialRamdiskURL = URL(fileURLWithPath: args[2])
         loader.commandLine = "console=hvc0 quiet panic=-1 rdinit=/init -- \(payload)"
         if serving {
             guard args.count == 9 else { exit(2) }
-            loader.commandLine = "console=hvc0 quiet panic=-1 rdinit=/init -- serve \(args[4]) \(args[6]) \(args[7]) \(args[8])"
+            loader.commandLine = "console=hvc0 quiet panic=-1 rdinit=/init\(extra) -- serve \(args[4]) \(args[6]) \(args[7]) \(args[8])"
             if args[4] != "none" {
                 let device = VZVirtioFileSystemDeviceConfiguration(tag: "project")
                 let directory = VZSharedDirectory(url: URL(fileURLWithPath: args[5]), readOnly: args[4] != "rw")
@@ -93,7 +94,16 @@ final class Guest: NSObject, VZVirtualMachineDelegate {
             guard fd >= 0, ftruncate(fd, 96 * 1024 * 1024 * 1024) == 0 else { exit(2) }
             close(fd)
             let storage = try VZDiskImageStorageDeviceAttachment(url: disk, readOnly: false, cachingMode: .cached, synchronizationMode: .fsync)
-            config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: storage)]
+            let scratch = VZVirtioBlockDeviceConfiguration(attachment: storage)
+            scratch.blockDeviceIdentifier = "bs-scratch"
+            config.storageDevices = [scratch]
+            // The launcher holds an exclusive lock on this disk. It keeps BuildKit's store between builds.
+            if let cache = ProcessInfo.processInfo.environment["BS_CACHE_DISK"] {
+                let store = try VZDiskImageStorageDeviceAttachment(url: URL(fileURLWithPath: cache), readOnly: false, cachingMode: .cached, synchronizationMode: .fsync)
+                let device = VZVirtioBlockDeviceConfiguration(attachment: store)
+                device.blockDeviceIdentifier = "bs-cache"
+                config.storageDevices.append(device)
+            }
             let sources = VZVirtioFileSystemDeviceConfiguration(tag: "sources")
             sources.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
                 url: URL(fileURLWithPath: args[4]), readOnly: true))
@@ -107,7 +117,7 @@ final class Guest: NSObject, VZVirtualMachineDelegate {
             let nic = VZVirtioNetworkDeviceConfiguration()
             nic.attachment = VZNATNetworkDeviceAttachment()
             config.networkDevices = [nic]
-            loader.commandLine = "console=hvc0 quiet panic=-1 rdinit=/init"
+            loader.commandLine = "console=hvc0 quiet panic=-1 rdinit=/init" + extra
         }
         config.bootLoader = loader
         let env = ProcessInfo.processInfo.environment

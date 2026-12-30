@@ -1,0 +1,47 @@
+# BloodStack Docker engine
+
+A Docker Engine in one Linux VM on Apple Silicon. Use it with the normal `docker` and Compose clients.
+
+```sh
+sh runtime/build.sh
+sh runtime/heavy/prepare.sh     # once, uses OrbStack to assemble the guest
+sh runtime/kernel/build.sh      # once, builds the tuned kernel
+sh runtime/engine/build.sh
+export PATH="$PWD/runtime:$PATH"
+./bloodstack vm up
+export DOCKER_HOST=unix://$HOME/.bloodstack/docker.sock
+docker run --rm alpine:3.22 uname -a
+./bloodstack vm status
+./bloodstack vm down
+```
+
+Your default Docker context is never changed.
+
+## Behavior
+
+- **Storage.** Images, containers and volumes live in `~/.bloodstack/data.raw`, a sparse disk that shrinks when data is deleted. The guest formats it only when it is blank. Deleting it deletes every volume.
+- **Files.** Your home folder is shared with the guest **read and write** at the same path. Set `BS_SHARE` to share a smaller folder. Paths outside it cannot be bind mounted.
+- **Ports.** Published TCP ports listen on 127.0.0.1 only. UDP publishing is not forwarded to the Mac.
+- **Sleep.** After 300 seconds with no running container and no connected client, the VM shuts down. The next Docker command starts it again. Set `BS_IDLE_SECONDS`, or 0 to disable.
+- **Memory.** The VM may use up to half of the Mac's memory (`BS_MEMORY_MIB`). While it is awake it keeps what it has touched, because Virtualization.framework did not return ballooned pages to macOS in our tests. OrbStack is much better at this.
+- **amd64.** Images run through Rosetta if macOS has it installed, otherwise QEMU.
+
+Anyone who can open the socket can read and change the shared folder. It is only accessible to your user.
+
+## Kernel
+
+`runtime/kernel` applies a small patch and config change to Linux 6.18.56.
+
+- Anonymous memory is allocated in 16 to 64 KiB folios.
+- virtiofs callers poll for up to 60 µs before sleeping, which avoids an interrupt and two wakeups per operation. Set `virtiofs.poll_us=0` in `BS_KERNEL_ARGS` to disable.
+- Closing a read-only file no longer sends a flush, and writes no longer query an attribute macOS never sets.
+- Cached file pages survive reopening when size, mtime and ctime are unchanged on the Mac.
+- Files replaced by rename on the Mac reopen correctly. Without this, containers saw them as missing.
+
+## Checks
+
+```sh
+sh runtime/engine/test.sh --restart     # Compose, ports, volumes, streams, amd64
+python3 runtime/engine/coherence.py     # 400 edits from both sides
+python3 runtime/engine/compare.py       # against OrbStack
+```

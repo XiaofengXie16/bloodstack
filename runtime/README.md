@@ -82,7 +82,7 @@ This standalone Swift executable uses Apple's Virtualization framework to boot a
 
 ## Reproduce on Apple Silicon
 
-Use the Apple Container arm64 kernel already installed on this machine, or set BS_KERNEL to a trusted compatible Linux Image. Preparing the initramfs requires a running local OrbStack context and Alpine 3.22. Run from the repository root.
+Without a [tuned kernel](engine/README.md#kernel), the launchers use the Apple Container arm64 kernel already installed on this machine. Use that one here, or set BS_KERNEL to a trusted compatible Linux Image. Preparing the initramfs requires a running local OrbStack context and Alpine 3.22. Run from the repository root.
 
 ```sh
 sh runtime/build.sh

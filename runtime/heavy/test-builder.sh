@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
 export PATH="$PWD/runtime:$PATH"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+export BS_CACHE_DIR="$tmp/cache"
 context="$tmp/sample project"
 mkdir "$context"
 printf 'FROM scratch\nARG MESSAGE\nLABEL message=$MESSAGE\nCOPY . /data/\n' >"$context/Testfile"
@@ -26,4 +27,11 @@ if ./bloodstack vm build "$context" -f Testfile --output "$tmp/image.tar"; then 
 printf 'FROM scratch\nCOPY missing /data\n' >"$context/Testfile"
 if ./bloodstack vm build "$context" -f Testfile --output "$tmp/fail.tar"; then exit 1; fi
 test ! -e "$tmp/fail.tar"
-echo "PASS cold build"
+# The second build must reuse the store, and --cold must not.
+printf 'FROM scratch\nCOPY . /data/\n' >"$context/Testfile"
+./bloodstack vm build "$context" -f Testfile --output "$tmp/a.tar" >/dev/null
+./bloodstack vm build "$context" -f Testfile --output "$tmp/b.tar" >"$tmp/b.log"
+grep -q CACHED "$tmp/b.log"
+./bloodstack vm build "$context" -f Testfile --cold --output "$tmp/c.tar" >"$tmp/c.log"
+if grep -q CACHED "$tmp/c.log"; then exit 1; fi
+echo "PASS builds"

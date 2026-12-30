@@ -1,0 +1,89 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+set -eu
+die() { echo "BS_FAIL $*"; sync; poweroff -f; }
+if [ "$1" != run ]; then
+    mount -t devtmpfs devtmpfs /dev
+    exec </dev/null >/dev/console 2>&1
+    mount -t proc proc /proc
+    mount -t sysfs sysfs /sys
+    disk=
+    for i in $(seq 1 200); do
+        for d in /sys/block/vd*; do
+            if [ "$(cat "$d/serial" 2>/dev/null)" = bs-data ]; then disk=/dev/${d##*/}; fi
+        done
+        [ -z "$disk" ] || break
+        sleep 0.02
+    done
+    [ -n "$disk" ] || die "data disk not found"
+    mkdir -p /disk /new
+    if [ -f /full ]; then
+        # Only ever format a disk whose start is entirely blank. It may hold volumes.
+        if [ "$(head -c 1048576 "$disk" | tr -d '\0' | wc -c)" = 0 ]; then
+            mkfs.ext4 -q -m 0 -E lazy_itable_init=1,lazy_journal_init=1 "$disk" || die "cannot format"
+        fi
+    fi
+    mount -t ext4 -o noatime,discard "$disk" /disk || die "cannot mount data disk, leaving it untouched"
+    if [ -f /full ]; then
+        rm -rf /disk/system.new
+        mkdir /disk/system.new
+        for d in bin etc lib root sbin usr var home opt mnt media srv; do cp -a "/$d" /disk/system.new/; done
+        cd /disk/system.new
+        mkdir -p dev proc sys run tmp data
+        cp /init /agent .
+        cd /
+        rm -rf /disk/system
+        mv /disk/system.new /disk/system
+        sync
+    fi
+    [ -x /disk/system/init ] || die "system missing"
+    mount --bind /disk/system /new
+    mount --move /disk /new/data
+    umount /sys
+    umount /proc
+    mount --move /dev /new/dev
+    exec switch_root /new /init run "$@"
+fi
+exec </dev/null >/dev/console 2>&1
+share=$(echo "$2" | base64 -d)
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=755 tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mkdir -p /dev/pts /dev/shm /data/docker "$share"
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+rm -rf /var/run && ln -s /run /var/run
+mount -t virtiofs share "$share" || die "cannot mount shared folder"
+mount --make-rshared /
+ip link set lo up
+ip addr add 10.255.255.53/32 dev lo
+ip link set eth0 up
+udhcpc -nq -i eth0 >/dev/null || die "no network"
+upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+echo "nameserver 10.255.255.53" >/etc/resolv.conf
+echo "127.0.0.1 localhost" >/etc/hosts
+hostname bloodstack
+echo 1 >/proc/sys/net/ipv4/ip_forward
+echo 1048576 >/proc/sys/fs/inotify/max_user_watches
+echo 8192 >/proc/sys/fs/inotify/max_user_instances
+# amd64 programs run through Rosetta when macOS has it, otherwise QEMU.
+mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+mkdir -p /run/rosetta
+emulator=/usr/bin/qemu-x86_64
+if mount -t virtiofs rosetta /run/rosetta 2>/dev/null; then emulator=/run/rosetta/rosetta; fi
+echo ':amd64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:'$emulator':CF' >/proc/sys/fs/binfmt_misc/register || true
+rm -f /data/docker.pid
+dockerd --host unix:///var/run/docker.sock --data-root /data/docker --exec-root /run/docker --pidfile /run/docker.pid \
+    --dns 10.255.255.53 --max-concurrent-downloads 10 --log-opt max-size=20m --log-opt max-file=3 >/data/dockerd.log 2>&1 &
+daemon=$!
+/agent "$upstream" || true
+kill -TERM "$daemon"
+wait "$daemon" || true
+cd /
+sync
+umount -l "$share" || true
+mount -o remount,ro /data || true
+echo BS_STOPPED
+poweroff -f

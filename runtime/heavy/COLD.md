@@ -1,4 +1,6 @@
-# Cold Dockerfile builds on Apple Silicon
+# Dockerfile builds on Apple Silicon
+
+Builds reuse a persistent BuildKit store by default. Use `--cold` or `BS_COLD=1` to start empty and discard everything, as all benchmarks here do. The store is a sparse disk in `~/Library/Caches/bloodstack/buildkit`, collected at about 50 GB. Delete that folder while no build runs to clear it. A second concurrent build runs cold. If you build often, the [Docker engine](../engine/README.md) avoids VM startup too.
 
 BuildKit runs in a new Linux VM for each invocation. The source directory is mounted read-only. BuildKit reads the supplied Dockerfile and applies its ignore rules. A temporary writable share receives a Docker image archive. The CLI publishes the archive only after a successful guest exit and refuses to overwrite an existing file.
 
@@ -16,7 +18,7 @@ docker --context orbstack load -i /tmp/demo.tar
 
 Use -f for a Dockerfile relative to the context. Repeat --build-arg NAME=VALUE for ordinary values. Do not put secrets in build arguments. Only build trusted projects. The guest has outbound network access and can read the context. No host Docker socket or registry credentials are supplied. This implementation targets Linux ARM64 with public base images. It does not implement Compose, external secrets, SSH forwarding or multi-platform export.
 
-The default is 8 CPUs, 8192 MiB and a 96 GiB sparse disk. BS_CPUS and BS_MEMORY_MIB override the first two. Build layers, compiler caches, downloaded dependencies and cache mounts start empty every time. The prepared builder tools and kernel are excluded from build time. No application-specific rewrites or dependency substitutions are applied.
+The default is every CPU, half of the memory and a 96 GiB sparse disk. BS_CPUS and BS_MEMORY_MIB override the first two. With `--cold`, build layers, compiler caches, downloaded dependencies and cache mounts start empty. The prepared builder tools and kernel are excluded from build time. No application-specific rewrites or dependency substitutions are applied.
 
 ## Verification
 

@@ -7,9 +7,17 @@ if [ "${1:-}" != disk ]; then
     mount -t proc proc /proc
     mount -t sysfs sysfs /sys
     mkdir -p /new
-    for i in $(seq 1 30); do [ -b /dev/vda ] && break; sleep 1; done
-    mkfs.ext4 -q /dev/vda
-    mount -t ext4 -o noatime /dev/vda /new
+    # Find disks by name. Device order must never decide what gets formatted.
+    disk=
+    for i in $(seq 1 600); do
+        for d in /sys/block/vd*; do
+            if [ "$(cat "$d/serial" 2>/dev/null)" = bs-scratch ]; then disk=/dev/${d##*/}; fi
+        done
+        [ -z "$disk" ] || break
+        sleep 0.02
+    done
+    mkfs.ext4 -q "$disk"
+    mount -t ext4 -o noatime "$disk" /new
     cp /suite /new/
     cp -a /bin /sbin /etc /usr /var /root /lib /tmp /run /home /opt /mnt /media /srv /init /new/
     mkdir -p /new/dev /new/proc /new/sys
@@ -28,7 +36,11 @@ finish() {
         kill -TERM "$daemon_pid"
         wait "$daemon_pid"
     fi
-    sync
+    if [ -n "${cached:-}" ]; then
+        umount /var/lib/buildkit || sync
+    fi
+    # The guest disk is deleted next. Only the exported archive must be durable.
+    if [ -d /export ]; then sync -f /export || sync; fi
     echo "BS_HEAVY_EXIT=$status"
     poweroff -f
 }
@@ -42,9 +54,35 @@ mount -t tmpfs tmpfs /dev/shm
 mount -t virtiofs -o ro,nodev,nosuid sources /sources
 mkdir /export
 mount -t virtiofs -o nodev,nosuid,noexec output /export
+cached=
+if [ -f /export/cached ]; then
+    mkdir -p /var/lib/buildkit
+    cache=
+    for d in /sys/block/vd*; do
+        if [ "$(cat "$d/serial" 2>/dev/null)" = bs-cache ]; then cache=/dev/${d##*/}; fi
+    done
+    # Format only a blank disk.
+    if [ "$(head -c 1048576 "$cache" | tr -d '\0' | wc -c)" = 0 ]; then
+        echo "Initializing build cache"
+        mkfs.ext4 -q -m 0 "$cache"
+    fi
+    mount -t ext4 -o noatime,discard "$cache" /var/lib/buildkit || {
+        echo "Build cache is damaged. Delete ~/Library/Caches/bloodstack/buildkit or use --cold."
+        exit 1
+    }
+    cached=1
+fi
 ip link set lo up
 ip link set eth0 up
 udhcpc -nq -i eth0
+# Containers ask over UDP, which Apple's NAT sometimes drops. The agent asks upstream over TCP.
+if [ -x /export/agent ] && [ ! -f /export/udp ]; then
+    cp /export/agent /agent
+    ip addr add 10.255.255.53/32 dev lo
+    upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+    /agent dns "$upstream" &
+    sed -i "s/^nameserver.*/nameserver 10.255.255.53/" /etc/resolv.conf
+fi
 # Keep the DHCP DNS settings for RUN steps. Scope TCP to the builder.
 mkdir -p /etc/buildkit
 awk '
@@ -53,6 +91,7 @@ BEGIN {print "[dns]"; print "options = [\"timeout:1\", \"attempts:3\", \"single-
 /^search / {for(i=2;i<=NF;i++) {searches=searches delim "\"" $i "\""; delim=", "}}
 END {print "nameservers = [" servers "]"; print "searchDomains = [" searches "]"}
 ' /etc/resolv.conf >/etc/buildkit/buildkitd.toml
+printf '[worker.oci]\ngc = true\nreservedSpace = "10GB"\nmaxUsedSpace = "50GB"\nminFreeSpace = "10GB"\n' >>/etc/buildkit/buildkitd.toml
 if [ -f /export/udp ]; then
     echo "options timeout:1 attempts:3 single-request-reopen" >>/etc/resolv.conf
 else
@@ -76,7 +115,8 @@ if [ -f /export/packed ]; then
     mkdir "$context"
     tar -xf /sources/context.tar -C "$context"
 fi
-set -- buildctl build --progress=plain --no-cache --frontend=dockerfile.v0 --local context="$context" --local dockerfile="$context"
+set -- buildctl build --progress=plain --frontend=dockerfile.v0 --local context="$context" --local dockerfile="$context"
+[ -n "$cached" ] || set -- "$@" --no-cache
 while IFS= read -r arg; do set -- "$@" "$arg"; done </export/options
 if [ -f /export/profile ]; then
     (

@@ -84,6 +84,10 @@ check 0 'bloodstack-vm <stop>' vm stop
 check 0 'bloodstack-vm <run> <printf> <%s> <two words> <>' vm run printf '%s' 'two words' ''
 check 2 '' vm run
 check 2 '' vm stop extra
+check 0 'bloodstack-vm <up>' vm up
+check 0 'bloodstack-vm <down>' vm down
+check 0 'bloodstack-vm <status>' vm status
+check 2 '' vm up extra
 check 2 '' vm run --help
 check 0 'bloodstack-vm <serve> <--project> <my repo>' vm serve --project 'my repo'
 check 2 '' vm serve --project

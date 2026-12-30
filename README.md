@@ -13,6 +13,10 @@ sh test.sh
 
 The tests use temporary stand-ins and need neither backend. They check argument boundaries, routing, and failures.
 
+## Docker engine
+
+`bloodstack vm up` starts BloodStack's own [Docker engine](runtime/engine/README.md), which works with the standard Docker and Compose clients and does not need OrbStack while running. See [how it compares with OrbStack](BENCHMARKS.md#docker-engine-against-orbstack), including where it is slower.
+
 ## Try it on a Mac
 
 Start [Apple Container](https://github.com/apple/container) with `container system start` and open [OrbStack](https://orbstack.dev). Check that `docker context inspect orbstack` points to your local OrbStack installation.
@@ -29,7 +33,7 @@ In a trusted Compose project directory, use `./bloodstack orb compose up -d` and
 
 ## Scope
 
-Experimental v0.3.0. This is a CLI frontend. Each backend manages its own VMs, images, volumes and networks. No shared storage, automatic migration, Docker API emulation or built-in image registry. Run takes an image followed by optional command arguments, with no host runtime flags. Use trusted binaries on PATH.
+Experimental v0.3.0. This is a CLI frontend. Each backend manages its own VMs, images, volumes and networks. No shared storage, automatic migration or built-in image registry. Run takes an image followed by optional command arguments, with no host runtime flags. Use trusted binaries on PATH.
 
 ## Contributing
 
@@ -107,4 +111,4 @@ The experimental [VM service](runtime/README.md) boots Linux directly on Apple S
 
 For larger applications, the [heavy workload guide](runtime/heavy/README.md) covers Grafana, PostHog and Open edX. These experiments use a separate disposable VM with its own Docker Engine and BuildKit.
 
-Use [cold Dockerfile builds](runtime/heavy/COLD.md) to build a Linux ARM64 image with an empty BuildKit store and export it to a local tar archive. The command is `bloodstack vm build CONTEXT --output IMAGE.tar`.
+Use [Dockerfile builds](runtime/heavy/COLD.md) to build a Linux ARM64 image and export it to a local tar archive. The command is `bloodstack vm build CONTEXT --output IMAGE.tar`.

@@ -9,4 +9,7 @@ if [ "${1:-}" = serve ]; then
     shift
     exec python3 "$dir/server.py" "$@"
 fi
+case "${1:-}" in
+    up|down|status) exec python3 "$dir/engine/engine.py" "$@" ;;
+esac
 exec "$dir/build/client" "$@"

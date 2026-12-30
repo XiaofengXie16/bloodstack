@@ -34,7 +34,7 @@ endpoint = subprocess.check_output(docker + ["context", "inspect", "orbstack", "
 if endpoint != f"unix://{Path.home()}/.orbstack/run/docker.sock":
     raise SystemExit("Expected local OrbStack")
 image = "moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
-env = dict(os.environ, PATH=str(root / "runtime") + os.pathsep + os.environ["PATH"])
+env = dict(os.environ, BS_COLD="1", PATH=str(root / "runtime") + os.pathsep + os.environ["PATH"])
 trials = {"bloodstack": [], "orb": []}
 
 

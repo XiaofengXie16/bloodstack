@@ -1,12 +1,17 @@
 """Boot a disposable Linux Docker host in BloodStack for large application builds."""
 import argparse
+import fcntl
 import os
 import stat
 import time
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from guest_kernel import host_resources, select
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--suite", choices=["smoke", "all", "arm64", "amd64", "edx", "grafana", "build"], default="all")
@@ -14,6 +19,8 @@ parser.add_argument("context", nargs="?", type=Path)
 parser.add_argument("-f", "--file", default="Dockerfile")
 parser.add_argument("--build-arg", action="append", default=[])
 parser.add_argument("--output", type=Path)
+parser.add_argument("--cold", action="store_true", default=os.getenv("BS_COLD") == "1",
+                    help="Start from an empty BuildKit store and discard it")
 parser.add_argument("--tag", default="bloodstack:local")
 args = parser.parse_args()
 started = time.monotonic()
@@ -30,11 +37,33 @@ if args.suite == "build":
         parser.error("--build-arg requires NAME=VALUE")
 elif args.context or args.output:
     parser.error("Use --suite build with a context and output")
+
+
+def open_cache():
+    """Lock the persistent BuildKit disk. A concurrent build runs cold instead of waiting."""
+    folder = Path(os.getenv("BS_CACHE_DIR", Path.home() / "Library/Caches/bloodstack/buildkit"))
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Virtualization.framework locks the disk image itself, so use a separate lock file.
+    lock = os.open(folder / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        print("Build cache is in use. Building cold.", flush=True)
+        return None, None
+    disk = os.open(folder / "store.raw", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    if not os.fstat(disk).st_size:
+        os.ftruncate(disk, 96 << 30)  # Sparse. BuildKit collects garbage well below this.
+    os.close(disk)
+    return lock, folder / "store.raw"
+
+
 here = Path(__file__).resolve().parent
 build = here.parent / "build"
 work = build / "heavy"
 fixtures = Path.home() / "Library/Caches/bloodstack/sources"
-kernel = Path(os.getenv("BS_KERNEL", Path.home() / "Library/Application Support/com.apple.container/kernels/default.kernel-arm64"))
+kernel, guest_env = select(os.environ)
+guest_env.pop("BS_CACHE_DISK", None)
 builder = args.suite == "build"
 base = work / ("builder.cpio" if builder else "base.cpio")
 if not base.is_file():
@@ -45,7 +74,9 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
     if builder and context in folder.resolve().parents:
         parser.error("Choose a context that excludes the VM temporary directory")
     root = folder / "root.cpio"
-    shutil.copyfile(base, root)
+    # APFS clones share blocks until modified, so a large ramdisk costs almost nothing.
+    if subprocess.run(["/bin/cp", "-c", base, root], stderr=subprocess.DEVNULL).returncode:
+        shutil.copyfile(base, root)
     shutil.copy2(here / ("builder-init" if builder else "init"), folder / "init")
     (folder / "suite").write_text(args.suite)
     with root.open("ab") as out:
@@ -78,6 +109,8 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
             parser.error("BS_BUILDER_DNS must be tcp or udp")
         if dns == "udp":
             (output / "udp").touch()
+        if (build / "agent").is_file():
+            shutil.copy2(build / "agent", output / "agent")
         if os.getenv("BS_PACK_CONTEXT") == "1":
             # Snapshot trusted, clean trees only. BuildKit still applies ignore rules.
             subprocess.run(["/usr/bin/tar", "--no-mac-metadata", "--no-xattrs",
@@ -106,10 +139,19 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
     elif args.suite != "smoke":
         for name in ("devstack", "posthog"):
             shutil.copytree(fixtures / name, sources / name, symlinks=True)
-    memory = {"smoke": "2048", "amd64": "8192", "grafana": "16384", "build": "8192"}.get(args.suite, "12288")
-    env = os.environ.copy()
-    env.setdefault("BS_CPUS", "8")
+    memory = {"smoke": "2048", "amd64": "8192", "grafana": "16384"}.get(args.suite, "12288")
+    env = guest_env
+    cpus = "8"
+    if builder:
+        cpus, memory = host_resources()
+    env.setdefault("BS_CPUS", cpus)
     env.setdefault("BS_MEMORY_MIB", memory)
+    lock = None
+    if builder and not args.cold:
+        lock, store = open_cache()
+        if lock is not None:
+            env["BS_CACHE_DISK"] = str(store)
+            (output / "cached").touch()
     print(f"Guest CPUs={env['BS_CPUS']} memoryMiB={env['BS_MEMORY_MIB']}", flush=True)
     with subprocess.Popen([build / "boot", kernel, root, "--heavy", sources, folder / "data.raw", *extra],
                           env=env, stdout=subprocess.PIPE) as vm:
@@ -127,6 +169,9 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
                 raise SystemExit(1)
         finally:
             vm.kill()
+            vm.wait()
+            if lock is not None:
+                os.close(lock)
     if args.suite == "build":
         artifact = output / "image.tar"
         info = artifact.lstat()

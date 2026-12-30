@@ -4,6 +4,7 @@ import argparse
 import shutil
 import tempfile
 from image import archive
+from guest_kernel import select
 import base64
 import os
 import signal
@@ -14,8 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
-KERNEL = Path(os.getenv("BS_KERNEL", Path.home() /
-              "Library/Application Support/com.apple.container/kernels/default.kernel-arm64"))
+KERNEL, ENV = select(os.environ)
 SOCKET = os.getenv("BS_SOCKET", str(BUILD / "engine.sock"))
 LIMIT = 8 * 1024 * 1024
 
@@ -82,7 +82,7 @@ def serve(args):
         server.bind(SOCKET)
         vm = None
         try:
-            vm = subprocess.Popen(command,
+            vm = subprocess.Popen(command, env=ENV,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             signal.alarm(20)
             expected = f"READY {mode} {network} {guest} {deps}\n".encode()
