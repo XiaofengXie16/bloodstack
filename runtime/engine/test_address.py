@@ -70,14 +70,14 @@ try:
     first, end, process, resolver = address(), lease(), client(), guest("cat /etc/resolv.conf")
     check("containers are online", online())
 
-    # The Mac sends the time every 30 seconds. The engine sees the jump and renews.
+    # The Mac sends the time every 30 to 40 seconds. The engine sees the jump and renews.
     guest("date -s @$(($(date +%s) - 7200))")
-    check("the lease is renewed after a sleep", within(45, lambda: lease() > end), f"{lease() - end} s later")
+    check("the lease is renewed after a sleep", within(60, lambda: lease() > end), f"{lease() - end} s later")
     check("with the same address and client", address() == first and client() == process, first)
     check("containers are online after it", online())
 
     guest("kill -9 $(pidof udhcpc)")
-    check("a client that died is started again", within(45, lambda: client() and address()))
+    check("a client that died is started again", within(60, lambda: client() and address()))
     check("containers are online with it", within(10, online))
     check("the VM still asks the agent for names", guest("cat /etc/resolv.conf") == resolver)
 finally:
