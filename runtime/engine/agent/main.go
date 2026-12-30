@@ -157,6 +157,18 @@ func forward(network, address string, c *vconn) {
 	relay(c, target.(stream))
 }
 
+// The Mac may connect while the daemon is still starting.
+func forwardWhenReady(socket string, c *vconn) {
+	for range 4000 {
+		if target, err := net.Dial("unix", socket); err == nil {
+			relay(c, target.(stream))
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.Close()
+}
+
 // One byte at a time, because the rest of the stream belongs to the application.
 func readLine(r io.Reader) string {
 	var line []byte
@@ -236,6 +248,15 @@ func ports() (string, error) {
 	return strings.TrimSpace(fmt.Sprintf("STATE %d %s", len(list), strings.Trim(fmt.Sprint(all), "[]"))), nil
 }
 
+func setClock(text string) {
+	if ns, err := strconv.ParseInt(text, 10, 64); err == nil {
+		if d := time.Since(time.Unix(0, ns)); d > time.Second || d < -time.Second {
+			tv := syscall.NsecToTimeval(ns)
+			syscall.Settimeofday(&tv)
+		}
+	}
+}
+
 // Control channel: the host sends the time or a shutdown request, the guest sends ports.
 func control(c *vconn) {
 	done := make(chan struct{})
@@ -255,12 +276,7 @@ func control(c *vconn) {
 				os.Exit(0) // The init script stops Docker and unmounts.
 			}
 			if len(f) == 2 && f[0] == "TIME" {
-				if ns, err := strconv.ParseInt(f[1], 10, 64); err == nil {
-					if d := time.Since(time.Unix(0, ns)); d > time.Second || d < -time.Second {
-						tv := syscall.NsecToTimeval(ns)
-						syscall.Settimeofday(&tv)
-					}
-				}
+				setClock(f[1])
 			}
 		}
 	}()
@@ -400,17 +416,12 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "dns" {
 		dns(net.JoinHostPort(os.Args[2], "53"))
 	}
+	if len(os.Args) > 2 && os.Args[1] == "builder" {
+		serveBuilds(os.Args[2:])
+	}
 	go dns(net.JoinHostPort(os.Args[1], "53"))
 	go serveVsock(portDocker, func(c *vconn) {
-		// The Mac may connect while Docker is still starting.
-		for range 1000 {
-			if target, err := net.Dial("unix", dockerSocket); err == nil {
-				relay(c, target.(stream))
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		c.Close()
+		forwardWhenReady(dockerSocket, c)
 	})
 	go serveVsock(portForward, func(c *vconn) {
 		if port, err := strconv.ParseUint(readLine(c), 10, 16); err == nil {
