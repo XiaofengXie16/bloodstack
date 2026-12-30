@@ -161,8 +161,11 @@ def start(folder, kernel, env, base, config):
             os.close(lock)
 
 
-def build(context, recipe, attributes, build_args, kernel, env, base):
-    """Return the log lines of one build in the shared VM, or None if the store is not available."""
+def build(state, context, recipe, attributes, build_args, kernel, env, base):
+    """Return the log lines of one build in the shared VM, or None if the store is not available.
+
+    The client keeps its files in state, a new folder that the caller removes.
+    """
     folder = cache_folder()
     config = settings(kernel, env, base)
     deadline = time.monotonic() + 60
@@ -183,21 +186,33 @@ def build(context, recipe, attributes, build_args, kernel, env, base):
         time.sleep(0.02)
     if b"different" in accepted:
         print("Other builds are using the builder with different VM settings. Joining them.", flush=True)
-    return run_client(session, folder, context, recipe, attributes, build_args)
+    return run_client(session, folder, state, context, recipe, attributes, build_args)
 
 
-def run_client(session, folder, context, recipe, attributes, build_args):
-    # Keep the client away from the user's Docker settings and credentials. Its own folder also holds the
-    # identity it combines with a project's path, so BuildKit keeps a separate copy of every project.
-    state = folder / "client"
-    settings_file = state / "instances/bloodstack"
-    if not settings_file.is_file():
-        settings_file.parent.mkdir(parents=True, exist_ok=True)
-        fresh = settings_file.with_name(f".new-{os.getpid()}")
-        fresh.write_text(json.dumps({"Name": "bloodstack", "Driver": "remote", "Nodes": [
-            {"Name": "bloodstack0", "Endpoint": f"unix://{short_link(folder)}/buildkit.sock", "Platforms": None,
-             "DriverOpts": None, "Flags": None, "Files": None}], "Dynamic": False}))
-        fresh.replace(settings_file)
+def project_id(context):
+    """Identify one real folder. BuildKit keeps a copy of each project and trusts equal sizes and times in it.
+
+    A folder that was moved, or deleted and made again, is another project.
+    """
+    info = os.stat(context)
+    return hashlib.sha256(f"{context}\0{info.st_ino}\0{info.st_birthtime}".encode(errors="surrogateescape")).hexdigest()[:32]
+
+
+def run_client(session, folder, state, context, recipe, attributes, build_args):
+    # Keep the client away from the user's Docker settings and credentials.
+    (state / "instances").mkdir(parents=True)
+    (state / "instances/bloodstack").write_text(json.dumps({"Name": "bloodstack", "Driver": "remote", "Nodes": [
+        {"Name": "bloodstack0", "Endpoint": f"unix://{short_link(folder)}/buildkit.sock", "Platforms": None,
+         "DriverOpts": None, "Flags": None, "Files": None}], "Dynamic": False}))
+    # The client tells BuildKit only the last part of a folder's path and this identity.
+    (state / ".buildNodeID").write_text(project_id(context))
+    # It names the Dockerfile's folder the same way. A new copy has a new time, so BuildKit always reads it.
+    (state / "recipe").mkdir()
+    for suffix in ("", ".dockerignore", ".rego"):
+        source = recipe.with_name(recipe.name + suffix)
+        if source.is_file():
+            shutil.copyfile(source, state / "recipe" / source.name)
+    recipe = state / "recipe" / recipe.name
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BUILDX_", "BUILDKIT_", "DOCKER_", "OTEL_")) and k != "SOURCE_DATE_EPOCH"}
     env.update(BUILDX_CONFIG=str(state), DOCKER_CONFIG=str(state), BUILDX_NO_DEFAULT_ATTESTATIONS="1", BUILDX_GIT_INFO="false")
     command = [client_program(), "build", "--builder", "bloodstack", "--progress=plain", "--file", recipe, "--output", attributes]
