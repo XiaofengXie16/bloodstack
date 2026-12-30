@@ -2,7 +2,15 @@
 
 Builds share one BuildKit daemon in one Linux VM. The first build starts it, builds that run at the same time join it, and it shuts down after 120 seconds without a build. Identical steps run once and every build finds the others' cache. Use `--cold` or `BS_COLD=1` for a private VM with an empty store that is discarded, as all cold benchmarks here do.
 
-For shared builds, Docker's `docker-buildx` client runs on the Mac and must be installed, for example with OrbStack. It reads the project directly from the Mac's disk, applies the Dockerfile's ignore rules and sends only files that changed since the last build of the same folder. It receives the Docker image archive. The CLI publishes the archive only after a successful build and refuses to overwrite an existing file.
+For shared builds, Docker's `docker-buildx` client runs on the Mac and must be installed, for example with OrbStack. It reads the project directly from the Mac's disk, applies the Dockerfile's ignore rules and sends only files that changed since the last build of the same folder. It receives the layers that changed. The CLI publishes an archive only after a successful build and refuses to overwrite an existing file.
+
+### The archive
+
+The result is a complete Docker archive that is also an OCI layout. Only new layers leave the VM. The Mac compresses them with gzip on all cores, at `BS_GZIP_LEVEL` or 6, and compresses equal content only once, also when a layer below it changed. Layers of a base image stay as the registry sent them. The image ID in Docker's own store covers uncompressed layers, so it does not depend on who compressed them. The digest of the manifest does.
+
+New layers stay in `layers` in the cache folder, uncompressed and compressed, up to 10 GB. The ones unused for the longest time go first. The digest of every file is checked each time it goes into an archive, and a damaged or missing one is made again. The store in the VM holds new layers uncompressed too, within its own limit. You can delete the folder when no build is running.
+
+Without the shared builder, BuildKit compresses and writes the whole archive in the VM. It also turns base layers with another compression into gzip, unless the build is cold.
 
 ### The shared builder
 
@@ -34,7 +42,7 @@ The default is every CPU, half of the memory and a 96 GiB sparse disk. BS_CPUS a
 
 ## Verification
 
-Run `sh runtime/heavy/test-builder.sh` and `python3 runtime/heavy/test_shared.py` for registry-free tests. Use `python3 runtime/heavy/cold_compare.py /path/to/app --pairs 3` for alternating fresh builds. Optionally append `--verify /path/inside/image args...` to execute an application check without networking. The comparison creates temporary builders and loads both archives into local OrbStack for verification, then removes the temporary tags. Each timed interval includes builder creation through image archive export. BloodStack also shuts down its guest before returning. OrbStack is already running and its temporary Buildx builder is removed after timing. The comparison measures fresh build environments, not the default shared OrbStack builder. Registry and network conditions remain uncontrolled.
+Run `sh runtime/heavy/test-builder.sh`, `python3 runtime/heavy/test_shared.py` and `python3 runtime/heavy/test_archive.py` for registry-free tests. Use `python3 runtime/heavy/cold_compare.py /path/to/app --pairs 3` for alternating fresh builds. Optionally append `--verify /path/inside/image args...` to execute an application check without networking. The comparison creates temporary builders and loads both archives into local OrbStack for verification, then removes the temporary tags. Each timed interval includes builder creation through image archive export. BloodStack also shuts down its guest before returning. OrbStack is already running and its temporary Buildx builder is removed after timing. The comparison measures fresh build environments, not the default shared OrbStack builder. Registry and network conditions remain uncontrolled.
 
 ## Local measurements
 

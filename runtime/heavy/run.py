@@ -1,17 +1,20 @@
 """Boot a disposable Linux Docker host in BloodStack for large application builds."""
 import argparse
 import contextlib
+import errno
 import os
 import stat
 import time
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guest_kernel import host_resources, select
+import archive
 import shared
 
 parser = argparse.ArgumentParser()
@@ -41,6 +44,21 @@ if args.suite == "build":
         parser.error("--build-arg requires NAME=VALUE")
 elif args.context or args.output:
     parser.error("Use --suite build with a context and output")
+
+
+def publish(ready):
+    """Give a finished archive its name at once, and never replace a file."""
+    ready.chmod(0o600)
+    try:
+        os.link(ready, args.output)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
+            near = Path(stage) / "image.tar"
+            shutil.move(ready, near)
+            os.link(near, args.output)
+    print(f"Saved {args.output} in {time.monotonic() - started:.2f}s including boot and export", flush=True)
 
 
 def open_cache():
@@ -81,6 +99,8 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
             if level not in "123456789" or len(level) != 1:
                 parser.error("BS_GZIP_LEVEL must be an integer from 1 to 9")
             options[-1] += ",compression=gzip,compression-level=" + level
+        if not args.cold:  # The shared builder leaves uncompressed layers in the store.
+            options[-1] += ("" if level else ",compression=gzip") + ",force-compression=true"
         for arg in args.build_arg:
             options.extend(["--opt", "build-arg:" + arg])
         if any("\n" in arg or "\r" in arg for arg in options):
@@ -145,18 +165,40 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
                 ok = True
         return ok
 
-    joined = None
+    def join_builder():
+        """Build in the shared VM and write the archive. Return False if another kind of build has the store."""
+        with archive.Layers(shared.cache_folder()) as layers:
+            attributes = (f"type=oci,name={args.tag},tar=false,compression=uncompressed," +
+                          '"dest=' + str(layers.export).replace('"', '""') + '"')
+            for attempt in range(20):  # Each round removes one damaged file.
+                try:
+                    joined = shared.build(context, recipe, attributes, args.build_arg, kernel, env, base)
+                except OSError as error:  # For example a full disk.
+                    raise SystemExit(f"Cannot open the build cache: {error}")
+                if not joined:
+                    return False
+                with contextlib.closing(joined):  # Leaving early cancels the build before its folder is removed.
+                    if not show(joined):
+                        raise SystemExit(1)
+                try:
+                    ready = archive.write(layers, args.tag, int(level or 6))
+                    break
+                except archive.Damaged as error:
+                    # The damaged file is gone, so the builder sends that layer again. The build itself is cached.
+                    print(f"{error}. Exporting again.", flush=True)
+            else:
+                raise SystemExit("Cannot save the image: files in the build cache keep changing")
+            publish(ready)
+            return True
+
+    done = False
     if join:
-        attributes = options[3].replace("dest=/export/", f"dest={output}/")
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))  # Leave through the cleanup code.
         try:
-            joined = shared.build(context, recipe, attributes, args.build_arg, kernel, env, base)
-        except OSError as error:  # For example a full disk.
-            raise SystemExit(f"Cannot open the build cache: {error}")
-    if joined:
-        with contextlib.closing(joined):  # Leaving early cancels the build before its folder is removed.
-            if not show(joined):
-                raise SystemExit(1)
-    else:
+            done = join_builder()
+        except OSError as error:
+            raise SystemExit(f"Cannot save the image: {error.strerror}: {error.filename2 or error.filename or args.output}")
+    if not done:
         lock = None
         if builder and not args.cold:
             lock, store = open_cache()
@@ -179,14 +221,9 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
                 vm.wait()
                 if lock is not None:
                     os.close(lock)
-    if args.suite == "build":
-        artifact = output / "image.tar"
-        info = artifact.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
-            raise RuntimeError("Missing image archive")
-        with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
-            ready = Path(stage) / "image.tar"
-            shutil.move(artifact, ready)
-            ready.chmod(0o600)
-            os.link(ready, args.output)
-        print(f"Saved {args.output} in {time.monotonic() - started:.2f}s including boot and export")
+        if builder:
+            artifact = output / "image.tar"
+            info = artifact.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
+                raise RuntimeError("Missing image archive")
+            publish(artifact)
