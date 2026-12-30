@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/../.."
 export PATH="$PWD/runtime:$PATH"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 export BS_CACHE_DIR="$tmp/cache"
+trap 'python3 runtime/heavy/shared.py stop; rm -rf "$tmp"' EXIT
 context="$tmp/sample project"
 mkdir "$context"
 printf 'FROM scratch\nARG MESSAGE\nLABEL message=$MESSAGE\nCOPY . /data/\n' >"$context/Testfile"
