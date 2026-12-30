@@ -37,8 +37,40 @@ final class Engine: NSObject, VZVirtualMachineDelegate {
         die("\(error)")
     }
 
+    // Opening a vsock connection takes longer than using it, so keep a few ready while ports are published.
+    // A spare learns its port only when a client takes it. Used on the main queue only.
+    var spares: [VZVirtioSocketConnection] = []
+    var opening = 0
+
+    func prepareSpares() {
+        guard !forwards.isEmpty, let device = machine?.socketDevices.first as? VZVirtioSocketDevice else {
+            spares.forEach { $0.close() }
+            spares = []
+            return
+        }
+        while spares.count + opening < 8 {
+            opening += 1
+            device.connect(toPort: 2377) { result in
+                self.opening -= 1
+                if case .success(let c) = result { self.spares.append(c) }
+                if self.forwards.isEmpty { self.prepareSpares() }
+            }
+        }
+    }
+
+    func takeSpare() -> VZVirtioSocketConnection? {
+        defer { prepareSpares() }
+        while let spare = spares.popLast() {
+            var byte: UInt8 = 0
+            if recv(spare.fileDescriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) < 0 && errno == EAGAIN { return spare }
+            spare.close() // The guest has closed it.
+        }
+        return nil
+    }
+
     func connect(_ port: UInt32, _ done: @escaping (VZVirtioSocketConnection?) -> Void) {
         DispatchQueue.main.async {
+            if port == 2377, let spare = self.takeSpare() { return done(spare) }
             guard let device = self.machine?.socketDevices.first as? VZVirtioSocketDevice else { return done(nil) }
             device.connect(toPort: port) { result in
                 if case .success(let c) = result { done(c) } else { done(nil) }
@@ -62,7 +94,7 @@ final class Engine: NSObject, VZVirtualMachineDelegate {
                 if !prefix.isEmpty { _ = prefix.withCString { write(guest, $0, strlen($0)) } }
                 let group = DispatchGroup()
                 group.enter()
-                thread { toClient(guest, client); group.leave() }
+                thread { toClient(guest, client, join: port == 2377); group.leave() }
                 toGuest(client, guest)
                 group.wait()
                 close(client)
@@ -100,6 +132,7 @@ final class Engine: NSObject, VZVirtualMachineDelegate {
                 self.relay(client, port: 2377, prefix: "\(port)\n")
             }
         }
+        prepareSpares()
     }
 
     func send(_ line: String) {
