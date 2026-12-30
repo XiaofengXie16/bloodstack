@@ -20,7 +20,7 @@ Without the shared builder, BuildKit compresses and writes the whole archive in 
 - **Cancel and failure.** Ctrl-C, a killed client or a failed step ends only that build.
 - **Crash.** If the VM dies, its builds fail at once and the next build starts another VM. The store disk is checked at boot and written so that a cached layer never refers to files that did not reach the disk.
 - **VM settings.** `BS_CPUS`, `BS_MEMORY_MIB`, `BS_KERNEL`, `BS_KERNEL_ARGS` and `BS_BUILDER_DNS` belong to the VM. A build with other values restarts an idle builder and joins a busy one with a notice.
-- **Fallback.** Without `runtime/build/builder` or `docker-buildx`, and for `BS_PROFILE_BUILD=1` or `BS_PREFETCH=1`, a build uses a VM of its own with the same store. Only one VM can open the store, so it builds cold while another has it. `BS_PACK_CONTEXT=1` applies only to builds in their own VM.
+- **Fallback.** Without `runtime/build/builder` or `docker-buildx`, and for `BS_PROFILE_BUILD=1` or `BS_PREFETCH=1`, a build uses a VM of its own with the same store. Only one VM can open the store, so it builds cold while another has it. Such a VM, like the one of `--cold`, gets a copy of the whole project folder.
 
 The log of the VM is `builder.log` in the cache folder.
 
@@ -42,7 +42,7 @@ The default is every CPU, half of the memory and a 96 GiB sparse disk. BS_CPUS a
 
 ## Verification
 
-Run `sh runtime/heavy/test-builder.sh`, `python3 runtime/heavy/test_shared.py`, `python3 runtime/heavy/test_archive.py` and `python3 runtime/heavy/test_projects.py` for registry-free tests. Use `python3 runtime/heavy/cold_compare.py /path/to/app --pairs 3` for alternating fresh builds. Optionally append `--verify /path/inside/image args...` to execute an application check without networking. The comparison creates temporary builders and loads both archives into local OrbStack for verification, then removes the temporary tags. Each timed interval includes builder creation through image archive export. BloodStack also shuts down its guest before returning. OrbStack is already running and its temporary Buildx builder is removed after timing. The comparison measures fresh build environments, not the default shared OrbStack builder. Registry and network conditions remain uncontrolled.
+Run `sh runtime/heavy/test-builder.sh`, `python3 runtime/heavy/test_shared.py`, `python3 runtime/heavy/test_archive.py`, `python3 runtime/heavy/test_projects.py` and `python3 runtime/heavy/test_context.py` for registry-free tests. Use `python3 runtime/heavy/cold_compare.py /path/to/app --pairs 3` for alternating fresh builds. Optionally append `--verify /path/inside/image args...` to execute an application check without networking. The comparison creates temporary builders and loads both archives into local OrbStack for verification, then removes the temporary tags. Each timed interval includes builder creation through image archive export. BloodStack also shuts down its guest before returning. OrbStack is already running and its temporary Buildx builder is removed after timing. The comparison measures fresh build environments, not the default shared OrbStack builder. Registry and network conditions remain uncontrolled.
 
 ## Local measurements
 
@@ -64,10 +64,10 @@ BS_CPUS=10 BS_MEMORY_MIB=16039 python3 runtime/heavy/cold_compare.py /path/to/cl
 The [follow-up study](lab/README.md) covers the TCP resolver change and two opt-in build settings. The earlier measurements above predate these changes. The current default uses TCP for builder lookups and keeps Dockerfile steps on the previous resolver policy. Set BS_BUILDER_DNS=udp to restore the old behavior on networks that block TCP DNS.
 
 - BS_GZIP_LEVEL=1 trades a larger Docker archive for faster compression of new layers. Levels 1 through 9 are accepted. Omitting this variable preserves BuildKit's compression default.
-- BS_PACK_CONTEXT=1 snapshots the entire context into tar and extracts it onto the disposable Linux disk before the build. Use only on clean trusted trees. Files excluded by .dockerignore also cross the VM boundary, although BuildKit still applies ignore rules to the build. This can add disk use and time on projects with large dependency folders. Extended attributes and macOS metadata are omitted. The default remains direct read-only file sharing.
+- For a build in its own VM, the CLI copies the whole context into an archive on the Mac, and the VM unpacks it onto its disposable disk before the build. The build stops if any file cannot be read in full, including a file that .dockerignore excludes. Excluded files also cross the VM boundary, although BuildKit still applies the ignore rules. Large dependency folders add disk use and time. Extended attributes and macOS metadata are omitted. BS_PACK_CONTEXT, which used to turn this on, no longer has an effect. Direct folder sharing was removed because macOS can refuse the VM a file that has a hard link outside the folder, and BuildKit turns a file it cannot open into an empty one without failing.
 
 ```sh
-BS_GZIP_LEVEL=1 BS_PACK_CONTEXT=1 ./bloodstack vm build /path/to/clean-app --output /tmp/app.tar
+BS_GZIP_LEVEL=1 ./bloodstack vm build /path/to/clean-app --output /tmp/app.tar
 ```
 
 See the [large application study](lab/LARGE.md) for the Grafana controls and profiling instructions, and the [transfer study](lab/PULLS.md) for the experimental prefetch helper. BS_PROFILE_BUILD=1 prints five-second guest counters. Capture one build in a log, then run `python3 runtime/heavy/build_profile.py build.log`.

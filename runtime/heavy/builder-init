@@ -135,12 +135,10 @@ if [ -s /export/fetch.llb ]; then
     buildctl build --progress=plain </export/fetch.llb >/work/fetch.log 2>&1 &
     fetch_pid=$!
 fi
-context=/sources
-if [ -f /export/packed ]; then
-    context=/work/context
-    mkdir "$context"
-    tar -xf /sources/context.tar -C "$context"
-fi
+# BuildKit sends a file it cannot open as an empty one, so it only reads this private copy.
+context=/work/context
+mkdir "$context"
+tar -xpf /sources/context.tar -C "$context"
 # This client cannot tell BuildKit which project it sends, and BuildKit trusts equal sizes and times in its
 # stored copy. Drop the stored copies when the project changes. Cached layers stay.
 if [ -n "$cached" ] && ! cmp -s /export/project /var/lib/buildkit/bloodstack-project; then
