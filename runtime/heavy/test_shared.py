@@ -100,7 +100,10 @@ def content(path):
 def reference(folder, tag="bloodstack:local"):
     """The archive that BuildKit itself writes for the same cached build, with every layer compressed by it."""
     target = tmp / "reference.tar"
-    state = cache / "client"
+    state = tmp / "reference-client"
+    (state / "instances").mkdir(parents=True, exist_ok=True)
+    (state / "instances/bloodstack").write_text(json.dumps({"Name": "bloodstack", "Driver": "remote", "Nodes": [
+        {"Name": "bloodstack0", "Endpoint": f"unix://{shared.short_link(cache.resolve())}/buildkit.sock"}]}))
     subprocess.run([shared.client_program(), "build", "--builder", "bloodstack", "--output",
                     f"type=docker,name={tag},dest={target},compression=gzip,force-compression=true", folder], check=True, stderr=subprocess.DEVNULL,
                    env=dict(os.environ, BUILDX_CONFIG=str(state), DOCKER_CONFIG=str(state), BUILDX_NO_DEFAULT_ATTESTATIONS="1", BUILDX_GIT_INFO="false"))
