@@ -17,6 +17,29 @@ docker run --rm alpine:3.22 uname -a
 
 Your default Docker context is never changed.
 
+## Building images to run here
+
+If you want to run an image next, build it in this engine with the normal client:
+
+```sh
+export DOCKER_HOST=unix://$HOME/.bloodstack/docker.sock
+docker build -t app:dev .
+docker run --rm app:dev
+```
+
+BuildKit inside the engine puts the layers straight into its images. Nothing is compressed, written as an archive or loaded. Use `./bloodstack vm build` when you need an archive file. Loading that archive here takes 0.6 to 8 seconds more, depending on how much changed.
+
+The engine and `vm build` have separate build caches. The first build here repeats every step, even if `vm build` has just done them.
+
+| Seconds until the image can run, median of 5 alternating rounds | this engine | OrbStack `docker build` |
+|---|---:|---:|
+| small edit, project with 493 MB of dependencies | 1.64 | 1.38 |
+| 72 MB file changed | 1.86 | 1.85 |
+| 493 MB layer changed | 4.42 | 5.24 |
+| JavaScript application, one source edit | 2.81 | 3.35 |
+
+`DOCKER_HOST` applies only to the shell where you set it. If you selected another builder with `BUILDX_BUILDER`, unset it, or the build goes there.
+
 ## Behavior
 
 - **Storage.** Images, containers and volumes live in `~/.bloodstack/data.raw`, a sparse disk that shrinks when data is deleted. The guest formats it only when it is blank. Deleting it deletes every volume.
