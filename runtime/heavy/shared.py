@@ -161,10 +161,11 @@ def start(folder, kernel, env, base, config):
             os.close(lock)
 
 
-def build(state, context, recipe, attributes, build_args, kernel, env, base):
+def build(state, context, recipe, attributes, build_args, kernel, env, base, finished=None):
     """Return the log lines of one build in the shared VM, or None if the store is not available.
 
-    The client keeps its files in state, a new folder that the caller removes.
+    The client keeps its files in state, a new folder that the caller removes. After a good build, finished
+    gets the builder's folder and the client's answer, while the builder still cannot stop.
     """
     folder = cache_folder()
     config = settings(kernel, env, base)
@@ -186,7 +187,7 @@ def build(state, context, recipe, attributes, build_args, kernel, env, base):
         time.sleep(0.02)
     if b"different" in accepted:
         print("Other builds are using the builder with different VM settings. Joining them.", flush=True)
-    return run_client(session, folder, state, context, recipe, attributes, build_args)
+    return run_client(session, folder, state, context, recipe, attributes, build_args, finished)
 
 
 def project_id(context):
@@ -198,7 +199,7 @@ def project_id(context):
     return hashlib.sha256(f"{context}\0{info.st_ino}\0{info.st_birthtime}".encode(errors="surrogateescape")).hexdigest()[:32]
 
 
-def run_client(session, folder, state, context, recipe, attributes, build_args):
+def run_client(session, folder, state, context, recipe, attributes, build_args, finished):
     # Keep the client away from the user's Docker settings and credentials.
     (state / "instances").mkdir(parents=True)
     (state / "instances/bloodstack").write_text(json.dumps({"Name": "bloodstack", "Driver": "remote", "Nodes": [
@@ -216,6 +217,9 @@ def run_client(session, folder, state, context, recipe, attributes, build_args):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BUILDX_", "BUILDKIT_", "DOCKER_", "OTEL_")) and k != "SOURCE_DATE_EPOCH"}
     env.update(BUILDX_CONFIG=str(state), DOCKER_CONFIG=str(state), BUILDX_NO_DEFAULT_ATTESTATIONS="1", BUILDX_GIT_INFO="false")
     command = [client_program(), "build", "--builder", "bloodstack", "--progress=plain", "--file", recipe, "--output", attributes]
+    if finished:
+        command += ["--metadata-file", state / "answer.json"]
+        env["BUILDX_METADATA_PROVENANCE"] = "disabled"
     for arg in build_args:
         command += ["--build-arg", arg]
 
@@ -230,6 +234,8 @@ def run_client(session, folder, state, context, recipe, attributes, build_args):
         yield from client.stdout
         status = client.wait()
         if not status:
+            if finished:
+                finished(short_link(folder), state / "answer.json")
             yield b"BS_BUILD_END"
     except BrokenPipeError:
         pass

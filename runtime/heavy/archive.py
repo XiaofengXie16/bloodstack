@@ -100,23 +100,26 @@ class Layers:
             raise RuntimeError("Unexpected layer name")
         return self.blobs / "sha256" / value
 
-    def compressed(self, layer, level):
+    def kept(self, name, level):
+        """Return the file name of a layer's gzip form, which ends with its own digest."""
+        prefix = f"{level}-{name[7:]}-"
+        return next((name for name in os.listdir(self.gzip) if name.startswith(prefix)), None)
+
+    def compressed(self, layer, level, arriving=None):
         """Return the gzip form of an uncompressed layer. Equal content is compressed only once."""
-        prefix = f"{level}-{layer['digest'][7:]}-"
-        for name in os.listdir(self.gzip):
-            if name.startswith(prefix):
-                break
-        else:
+        name = None if arriving else self.kept(layer["digest"], level)
+        if not name:
             handle, temporary = tempfile.mkstemp(prefix="new-", dir=self.gzip)
             try:
                 with open(handle, "wb") as out:
-                    name = prefix + compress(self.path(layer["digest"]), layer["digest"], out, level)
+                    source = arriving.path if arriving else self.path(layer["digest"])
+                    name = f"{level}-{layer['digest'][7:]}-" + compress(source, layer["digest"], out, level, arriving)
                 os.replace(temporary, self.gzip / name)
             except BaseException:
                 os.unlink(temporary)
                 raise
         path = self.gzip / name
-        return dict(layer, mediaType=GZIP[layer["mediaType"]], digest="sha256:" + name[len(prefix):], size=path.stat().st_size), path
+        return dict(layer, mediaType=GZIP[layer["mediaType"]], digest="sha256:" + name.rpartition("-")[2], size=path.stat().st_size), path
 
 
 class Damaged(Exception):
@@ -148,31 +151,44 @@ class Checked:
             raise Damaged(self.path)
 
 
-def compress(source, name, out, level):
-    """Write one gzip stream made by all cores, and return its SHA-256. The result depends only on the input."""
+def check(path, name):
+    file = Checked(path, name)
+    while file.read(BLOCK):
+        pass
+    file.finish()
+
+
+def compress(source, name, out, level, arriving=None):
+    """Write one gzip stream made by all cores, and return its SHA-256. The result depends only on the input.
+
+    The source may still be arriving. Then each block waits for its part.
+    """
     checksum = hashlib.sha256()
 
     def emit(data):
         checksum.update(data)
         out.write(data)
 
-    size = source.stat().st_size
+    size = arriving.size if arriving else source.stat().st_size
+    wait = arriving.wait if arriving else lambda end: None
     with open(source, "rb") as file, ThreadPoolExecutor(os.cpu_count()) as pool:
         def deflate(start):
+            wait(start + BLOCK)
             before = min(start, 32768)  # Each block may refer to the text before it, so splitting costs no size.
             data = memoryview(os.pread(file.fileno(), BLOCK + before, start - before))
             worker = zlib.compressobj(level, zlib.DEFLATED, -15, 9, zlib.Z_DEFAULT_STRATEGY, data[:before])
             last = start + BLOCK >= size
             return worker.compress(data[before:]) + worker.flush(zlib.Z_FINISH if last else zlib.Z_SYNC_FLUSH)
 
-        def check():
+        def checked():
             whole, value = Checked(source, name), 0
-            while block := whole.read(BLOCK):
-                value = zlib.crc32(block, value)
+            for start in range(0, size, BLOCK):
+                wait(start + BLOCK)
+                value = zlib.crc32(whole.read(BLOCK), value)
             whole.finish()
             return value
 
-        total = pool.submit(check)
+        total = pool.submit(checked)
         emit(b"\x1f\x8b\x08\0\0\0\0\0\0\xff")
         waiting = deque()
         for start in range(0, max(size, 1), BLOCK):
@@ -219,6 +235,7 @@ def write(layers, tag, level):
     full, short = full_name(tag)
     notes = dict(descriptor.get("annotations") or {})
     notes.update({"io.containerd.image.name": full, "org.opencontainers.image.ref.name": full.rpartition(":")[2]})
+    notes = dict(sorted(notes.items()))
     descriptor.update(digest=digest(text), size=len(text), annotations=notes)
     entries = {name(value): data for value, data in files.items()}
     entries["index.json"] = compact({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [descriptor]})
