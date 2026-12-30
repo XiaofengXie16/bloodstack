@@ -174,3 +174,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not orphan.exists() and not old.exists() and layers.path(archive.digest(contents[1])).exists()
     assert not list(layers.root.glob("build-*"))
     passed("cleanup waits for other builds and removes the oldest layers")
+
+    archive.KEEP = 0
+    with archive.Layers(folder / "cache") as layers:
+        export(layers, contents)
+        archive.write(layers, "a", 6)
+        used = {p for d in (layers.blobs / "sha256", layers.gzip) for p in d.iterdir() if p.stat().st_mtime >= layers.began}
+        assert len(used) >= 2 * len(contents)
+    assert {p for d in (layers.blobs / "sha256", layers.gzip) for p in d.iterdir()} == used
+    with archive.Layers(folder / "cache"):
+        pass
+    assert not [p for d in (layers.blobs / "sha256", layers.gzip) for p in d.iterdir()]
+    passed("an image above the limit stays until another build ends")

@@ -15,12 +15,13 @@ import shutil
 import struct
 import tarfile
 import tempfile
+import time
 import zlib
 
 GZIP = {"application/vnd.oci.image.layer.v1.tar": "application/vnd.oci.image.layer.v1.tar+gzip",
         "application/vnd.docker.image.rootfs.diff.tar": "application/vnd.docker.image.rootfs.diff.tar.gzip"}
 BLOCK = 1 << 20
-KEEP = 10 << 30  # Layers kept on the Mac between builds.
+KEEP = 10 << 30  # Layers kept on the Mac between builds. The layers of the last build stay even if they need more.
 
 
 def digest(data):
@@ -51,6 +52,7 @@ class Layers:
     """The layer folder, protected from cleanup while a build uses it."""
 
     def __init__(self, folder):
+        self.began = time.time()
         self.root = folder / "layers"
         self.blobs = self.root / "blobs"
         self.gzip = self.root / "gzip"
@@ -76,7 +78,10 @@ class Layers:
             os.close(self.lock)
 
     def clean(self):
-        """Remove leftovers of killed builds, then the layers that were unused for the longest time."""
+        """Remove leftovers of killed builds, then the layers that were unused for the longest time.
+
+        Keep what this build used. Otherwise the next build of an image above the limit sends it all again.
+        """
         for path in self.root.glob("build-*"):
             shutil.rmtree(path, ignore_errors=True)
         for path in self.gzip.glob("new-*"):
@@ -84,7 +89,7 @@ class Layers:
         files = [(p, p.stat()) for folder in (self.blobs / "sha256", self.gzip) for p in folder.iterdir()]
         total = sum(s.st_size for _, s in files)
         for path, info in sorted(files, key=lambda f: f[1].st_mtime):
-            if total <= KEEP:
+            if total <= KEEP or info.st_mtime >= self.began:
                 break
             path.unlink(missing_ok=True)
             total -= info.st_size

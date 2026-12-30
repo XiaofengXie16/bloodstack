@@ -8,7 +8,7 @@ For shared builds, Docker's `docker-buildx` client runs on the Mac and must be i
 
 The result is a complete Docker archive that is also an OCI layout. Only new layers leave the VM. The Mac compresses them with gzip on all cores, at `BS_GZIP_LEVEL` or 6, and compresses equal content only once, also when a layer below it changed. Layers of a base image stay as the registry sent them. The image ID in Docker's own store covers uncompressed layers, so it does not depend on who compressed them. The digest of the manifest does.
 
-New layers stay in `layers` in the cache folder, uncompressed and compressed, up to 10 GB. The ones unused for the longest time go first. The digest of every file is checked each time it goes into an archive, and a damaged or missing one is made again. The store in the VM holds new layers uncompressed too, within its own limit. You can delete the folder when no build is running.
+New layers stay in `layers` in the cache folder, uncompressed and compressed, up to 10 GB. The ones unused for the longest time go first. The layers of the last build stay even if they need more. The digest of every file is checked each time it goes into an archive, and a damaged or missing one is made again. The store in the VM holds new layers uncompressed too, within its own limit. You can delete the folder when no build is running.
 
 Without the shared builder, BuildKit compresses and writes the whole archive in the VM. It also turns base layers with another compression into gzip, unless the build is cold.
 
