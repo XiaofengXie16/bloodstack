@@ -31,12 +31,21 @@ BuildKit inside the engine puts the layers straight into its images. Nothing is 
 
 The engine and `vm build` have separate build caches. The first build here repeats every step, even if `vm build` has just done them.
 
-| Seconds until the image can run, median of 5 alternating rounds | this engine | OrbStack `docker build` |
+| Seconds until the image can run, median of 10 alternating rounds | this engine | OrbStack `docker build` |
 |---|---:|---:|
-| small edit, project with 493 MB of dependencies | 1.64 | 1.38 |
-| 72 MB file changed | 1.86 | 1.85 |
-| 493 MB layer changed | 4.42 | 5.24 |
-| JavaScript application, one source edit | 2.81 | 3.35 |
+| small edit, project with 480 MB of dependencies | 0.20 | 0.54 |
+| 72 MB file changed | 0.57 | 0.88 |
+| 300 of 30,000 files changed | 2.63 | 3.39 |
+| 480 MB layer changed | 2.92 | 3.07 |
+| four builds at once, 150 MB changed in each | 2.76 | 3.02 |
+| JavaScript application, one source edit | 1.99 | 2.76 |
+| the same application, every step repeated (9 rounds) | 6.35 | 6.17 |
+
+Measured on an M1 Max with 10 CPUs, macOS 27.4 and Docker 29.8.2 in OrbStack. The last row is a tie: its rounds took 5.6 to 6.8 and 6.0 to 6.6 seconds, and most of that is the application's own steps.
+
+**Images from older versions.** Versions before this one wrote layers that need another overlayfs setting, which makes Docker wait for the next full second before it stores a layer. The engine searches its disk for such layers when a new version starts for the first time, and while there are any at each start. It keeps the old setting as long as it finds one, so nothing is damaged, but builds stay up to a second slower. To get the times above, remove the old containers and images, for example with `docker system prune -a`, and restart the engine. Named volumes stay, unless a Docker inside a container kept its layers there.
+
+**Changing owners.** `chown -R` or `chmod -R` on files from an earlier layer copies their content, as in other Docker installations. For 500 MB that takes about 2 seconds. Use `COPY --chown` where you can.
 
 `DOCKER_HOST` applies only to the shell where you set it. If you selected another builder with `BUILDX_BUILDER`, unset it, or the build goes there.
 
@@ -67,6 +76,7 @@ Anyone who can open the socket can read and change the shared folder. It is only
 sh runtime/engine/test.sh --restart     # Compose, ports, volumes, streams, amd64
 python3 runtime/engine/test_ports.py --restart   # difficult connections, sleep and wake. No other containers may run
 python3 runtime/engine/test_address.py  # the VM keeps its network address, also after the Mac slept
+BS_HOME=/tmp/bs-layers python3 runtime/engine/test_layers.py   # storing layers, and layers of older versions. Uses its own engine
 python3 runtime/engine/coherence.py     # 400 edits from both sides
 python3 runtime/engine/compare.py       # against OrbStack
 ```

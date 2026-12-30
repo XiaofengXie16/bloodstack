@@ -441,6 +441,12 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "dns" {
 		dns(net.JoinHostPort(os.Args[2], "53"))
 	}
+	if len(os.Args) == 3 && os.Args[1] == "plain" {
+		if !plain(os.Args[2]) {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 2 && os.Args[1] == "builder" {
 		serveBuilds(os.Args[2:])
 	}

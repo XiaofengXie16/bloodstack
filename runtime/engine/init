@@ -77,6 +77,14 @@ mkdir -p /run/rosetta
 emulator=/usr/bin/qemu-x86_64
 if mount -t virtiofs rosetta /run/rosetta 2>/dev/null; then emulator=/run/rosetta/rosetta; fi
 echo ':amd64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:'$emulator':CF' >/proc/sys/fs/binfmt_misc/register || true
+# With these two on, dockerd compares whole layers and waits for the next full second before it stores one.
+# Turning them off would damage layers that were written with them, so a disk that has any keeps them on.
+# /plain-layers is lost whenever another version installs its system, and the disk is searched again.
+if [ ! -f /plain-layers ] && /agent plain /data/docker; then touch /plain-layers || true; fi
+if [ -f /plain-layers ]; then
+    echo N >/sys/module/overlay/parameters/metacopy
+    echo N >/sys/module/overlay/parameters/redirect_dir
+fi
 rm -f /data/docker.pid
 dockerd --host unix:///var/run/docker.sock --data-root /data/docker --exec-root /run/docker --pidfile /run/docker.pid \
     --dns 10.255.255.53 --max-concurrent-downloads 10 --log-opt max-size=20m --log-opt max-file=3 >/data/dockerd.log 2>&1 &
