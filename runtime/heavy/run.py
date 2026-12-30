@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -41,6 +42,17 @@ if args.suite == "build":
         parser.error("--build-arg requires NAME=VALUE")
 elif args.context or args.output:
     parser.error("Use --suite build with a context and output")
+
+
+def pack_context(context, target):
+    """Read every file here and fail if one cannot be read in full.
+
+    The VM must not read the folder itself. macOS sometimes refuses it a file that has a hard link outside
+    the folder, and BuildKit then puts an empty file in the image and reports success.
+    """
+    # The guest's tar reads long names only in the GNU format.
+    with tarfile.open(target, "w", format=tarfile.GNU_FORMAT) as archive:
+        archive.add(context, arcname=".")
 
 
 def open_cache():
@@ -95,14 +107,6 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
             (output / "udp").touch()
         if (build / "agent").is_file():
             shutil.copy2(build / "agent", output / "agent")
-        if os.getenv("BS_PACK_CONTEXT") == "1" and not join:
-            # Snapshot trusted, clean trees only. BuildKit still applies ignore rules.
-            subprocess.run(["/usr/bin/tar", "--no-mac-metadata", "--no-xattrs",
-                            "-cf", sources / "context.tar", "-C", context, "."],
-                           env=dict(os.environ, COPYFILE_DISABLE="1"), check=True)
-            (output / "packed").touch()
-        else:
-            sources = context
         if os.getenv("BS_PREFETCH") == "1" and not args.build_arg:
             helper = build / "prefetch"
             if not helper.is_file():
@@ -157,6 +161,11 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
             if not show(joined):
                 raise SystemExit(1)
     else:
+        if builder:
+            try:
+                pack_context(context, sources / "context.tar")
+            except (OSError, tarfile.TarError) as error:
+                raise SystemExit(f"Cannot read the build context: {error}")
         lock = None
         if builder and not args.cold:
             lock, store = open_cache()

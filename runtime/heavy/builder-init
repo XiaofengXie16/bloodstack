@@ -131,12 +131,10 @@ if [ -s /export/fetch.llb ]; then
     buildctl build --progress=plain </export/fetch.llb >/work/fetch.log 2>&1 &
     fetch_pid=$!
 fi
-context=/sources
-if [ -f /export/packed ]; then
-    context=/work/context
-    mkdir "$context"
-    tar -xf /sources/context.tar -C "$context"
-fi
+# BuildKit sends a file it cannot open as an empty one, so it only reads this private copy.
+context=/work/context
+mkdir "$context"
+tar -xpf /sources/context.tar -C "$context"
 set -- buildctl build --progress=plain --frontend=dockerfile.v0 --local context="$context" --local dockerfile="$context"
 [ -n "$cached" ] || set -- "$@" --no-cache
 while IFS= read -r arg; do set -- "$@" "$arg"; done </export/options
