@@ -6,8 +6,7 @@ out=$PWD/../build
 mkdir -p "$out"
 (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o "$out/agent" .) &
 agent=$!
-xcrun swiftc -O engine.swift -o "$out/engine"
-codesign --force -s - --entitlements ../virtualization.plist "$out/engine"
+sh ./compile.sh engine.swift "$out/engine"
 wait $agent
 # Later boots need only a shell and mount. The full system is already on disk.
 tmp=$(mktemp -d)

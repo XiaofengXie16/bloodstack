@@ -1,6 +1,6 @@
 """Boot a disposable Linux Docker host in BloodStack for large application builds."""
 import argparse
-import fcntl
+import contextlib
 import os
 import stat
 import time
@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guest_kernel import host_resources, select
+import shared
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--suite", choices=["smoke", "all", "arm64", "amd64", "edx", "grafana", "build"], default="all")
@@ -24,6 +25,9 @@ parser.add_argument("--cold", action="store_true", default=os.getenv("BS_COLD") 
 parser.add_argument("--tag", default="bloodstack:local")
 args = parser.parse_args()
 started = time.monotonic()
+# Whole-VM profiles and speculative fetches need a VM of their own.
+join = (args.suite == "build" and not args.cold and shared.available()
+        and not any(os.getenv(name) == "1" for name in ("BS_PROFILE_BUILD", "BS_PREFETCH")))
 if args.suite == "build":
     if not args.context or not args.context.is_dir() or not args.output:
         parser.error("Provide a context directory and --output PATH")
@@ -40,22 +44,11 @@ elif args.context or args.output:
 
 
 def open_cache():
-    """Lock the persistent BuildKit disk. A concurrent build runs cold instead of waiting."""
-    folder = Path(os.getenv("BS_CACHE_DIR", Path.home() / "Library/Caches/bloodstack/buildkit"))
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # Virtualization.framework locks the disk image itself, so use a separate lock file.
-    lock = os.open(folder / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(lock)
+    """Lock the persistent BuildKit disk. A build runs cold instead of waiting for another VM."""
+    held = shared.lock_store(shared.cache_folder())
+    if not held:
         print("Build cache is in use. Building cold.", flush=True)
-        return None, None
-    disk = os.open(folder / "store.raw", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    if not os.fstat(disk).st_size:
-        os.ftruncate(disk, 96 << 30)  # Sparse. BuildKit collects garbage well below this.
-    os.close(disk)
-    return lock, folder / "store.raw"
+    return held or (None, None)
 
 
 here = Path(__file__).resolve().parent
@@ -73,15 +66,6 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
     folder = Path(tmp)
     if builder and context in folder.resolve().parents:
         parser.error("Choose a context that excludes the VM temporary directory")
-    root = folder / "root.cpio"
-    # APFS clones share blocks until modified, so a large ramdisk costs almost nothing.
-    if subprocess.run(["/bin/cp", "-c", base, root], stderr=subprocess.DEVNULL).returncode:
-        shutil.copyfile(base, root)
-    shutil.copy2(here / ("builder-init" if builder else "init"), folder / "init")
-    (folder / "suite").write_text(args.suite)
-    with root.open("ab") as out:
-        out.write(bytes(-out.tell() % 4))
-        subprocess.run(["cpio", "-o", "-H", "newc"], input=b"init\nsuite\n", cwd=folder, stdout=out, check=True)
     sources = folder / "sources"
     sources.mkdir()
     extra = []
@@ -111,7 +95,7 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
             (output / "udp").touch()
         if (build / "agent").is_file():
             shutil.copy2(build / "agent", output / "agent")
-        if os.getenv("BS_PACK_CONTEXT") == "1":
+        if os.getenv("BS_PACK_CONTEXT") == "1" and not join:
             # Snapshot trusted, clean trees only. BuildKit still applies ignore rules.
             subprocess.run(["/usr/bin/tar", "--no-mac-metadata", "--no-xattrs",
                             "-cf", sources / "context.tar", "-C", context, "."],
@@ -146,32 +130,55 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
         cpus, memory = host_resources()
     env.setdefault("BS_CPUS", cpus)
     env.setdefault("BS_MEMORY_MIB", memory)
-    lock = None
-    if builder and not args.cold:
-        lock, store = open_cache()
-        if lock is not None:
-            env["BS_CACHE_DISK"] = str(store)
-            (output / "cached").touch()
     print(f"Guest CPUs={env['BS_CPUS']} memoryMiB={env['BS_MEMORY_MIB']}", flush=True)
-    with subprocess.Popen([build / "boot", kernel, root, "--heavy", sources, folder / "data.raw", *extra],
-                          env=env, stdout=subprocess.PIPE) as vm:
+
+    def show(lines):
+        """Print guest output and return whether the guest reported success."""
+        ok = False
+        for line in lines:
+            print(line.decode(errors="replace").rstrip(), flush=True)
+            if line.strip() in (b"BS_BUILD_BEGIN", b"BS_BUILD_END"):
+                print(f"Elapsed {time.monotonic()-started:.2f}s", flush=True)
+            if b"Kernel panic" in line:
+                raise RuntimeError("Linux boot failed")
+            if line.strip() == b"BS_HEAVY_EXIT=0":
+                ok = True
+        return ok
+
+    joined = None
+    if join:
+        attributes = options[3].replace("dest=/export/", f"dest={output}/")
         try:
-            ok = False
-            for line in vm.stdout:
-                print(line.decode(errors="replace").rstrip(), flush=True)
-                if line.strip() in (b"BS_BUILD_BEGIN", b"BS_BUILD_END"):
-                    print(f"Elapsed {time.monotonic()-started:.2f}s", flush=True)
-                if b"Kernel panic" in line:
-                    raise RuntimeError("Linux boot failed")
-                if line.strip() == b"BS_HEAVY_EXIT=0":
-                    ok = True
-            if vm.wait() or not ok:
+            joined = shared.build(context, recipe, attributes, args.build_arg, kernel, env, base)
+        except OSError as error:  # For example a full disk.
+            raise SystemExit(f"Cannot open the build cache: {error}")
+    if joined:
+        with contextlib.closing(joined):  # Leaving early cancels the build before its folder is removed.
+            if not show(joined):
                 raise SystemExit(1)
-        finally:
-            vm.kill()
-            vm.wait()
+    else:
+        lock = None
+        if builder and not args.cold:
+            lock, store = open_cache()
             if lock is not None:
-                os.close(lock)
+                env["BS_CACHE_DISK"] = str(store)
+                (output / "cached").touch()
+        root = folder / "root.cpio"
+        shared.clone(base, root)
+        shutil.copy2(here / ("builder-init" if builder else "init"), folder / "init")
+        (folder / "suite").write_text(args.suite)
+        shared.append_files(root, folder, ["init", "suite"])
+        with subprocess.Popen([build / "boot", kernel, root, "--heavy", sources, folder / "data.raw", *extra],
+                              env=env, stdout=subprocess.PIPE) as vm:
+            try:
+                ok = show(vm.stdout)
+                if vm.wait() or not ok:
+                    raise SystemExit(1)
+            finally:
+                vm.kill()
+                vm.wait()
+                if lock is not None:
+                    os.close(lock)
     if args.suite == "build":
         artifact = output / "image.tar"
         info = artifact.lstat()

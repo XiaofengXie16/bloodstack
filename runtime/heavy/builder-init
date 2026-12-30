@@ -19,6 +19,7 @@ if [ "${1:-}" != disk ]; then
     mkfs.ext4 -q "$disk"
     mount -t ext4 -o noatime "$disk" /new
     cp /suite /new/
+    [ ! -d /shared ] || cp -a /shared /new/
     cp -a /bin /sbin /etc /usr /var /root /lib /tmp /run /home /opt /mnt /media /srv /init /new/
     mkdir -p /new/dev /new/proc /new/sys
     umount /sys
@@ -40,7 +41,7 @@ finish() {
         umount /var/lib/buildkit || sync
     fi
     # The guest disk is deleted next. Only the exported archive must be durable.
-    if [ -d /export ]; then sync -f /export || sync; fi
+    if [ -d /export ] && [ ! -d /shared ]; then sync -f /export || sync; fi
     echo "BS_HEAVY_EXIT=$status"
     poweroff -f
 }
@@ -51,9 +52,13 @@ mount -t cgroup2 none /sys/fs/cgroup
 mkdir -p /dev/pts /dev/shm /work /sources
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
-mount -t virtiofs -o ro,nodev,nosuid sources /sources
 mkdir /export
-mount -t virtiofs -o nodev,nosuid,noexec output /export
+if [ -d /shared ]; then
+    cp -a /shared/. /export/ # The shared builder has no folders of a single build.
+else
+    mount -t virtiofs -o ro,nodev,nosuid sources /sources
+    mount -t virtiofs -o nodev,nosuid,noexec output /export
+fi
 cached=
 if [ -f /export/cached ]; then
     mkdir -p /var/lib/buildkit
@@ -66,7 +71,11 @@ if [ -f /export/cached ]; then
         echo "Initializing build cache"
         mkfs.ext4 -q -m 0 "$cache"
     fi
-    mount -t ext4 -o noatime,discard "$cache" /var/lib/buildkit || {
+    # Repair after a crash. A clean disk returns at once.
+    e2fsck -p "$cache" >/dev/null || [ $? -le 2 ] || e2fsck -y "$cache" >/dev/null || true
+    # BuildKit syncs its databases but not layer files. Without delayed allocation, ext4 writes the files
+    # before the database entry that names them, so a crash cannot leave a cached layer with empty files.
+    mount -t ext4 -o noatime,discard,nodelalloc "$cache" /var/lib/buildkit || {
         echo "Build cache is damaged. Delete ~/Library/Caches/bloodstack/buildkit or use --cold."
         exit 1
     }
@@ -96,6 +105,19 @@ if [ -f /export/udp ]; then
     echo "options timeout:1 attempts:3 single-request-reopen" >>/etc/resolv.conf
 else
     echo "options timeout:1 attempts:3 use-vc" >>/etc/resolv.conf
+fi
+if [ -d /shared ]; then
+    # Builds must not meet each other's servers on localhost, so give every RUN step its own network.
+    mkdir /cni
+    for plugin in bridge host-local loopback; do ln -s "/usr/bin/buildkit-cni-$plugin" "/cni/$plugin"; done
+    echo '{"cniVersion": "1.0.0", "name": "builds", "plugins": [{"type": "bridge", "bridge": "builds0", "isDefaultGateway": true,
+        "ipMasq": true, "portIsolation": true, "ipam": {"type": "host-local", "ranges": [[{"subnet": "10.255.128.0/18"}]]}}]}' >/cni/net.conflist
+    echo 1 >/proc/sys/net/ipv4/ip_forward
+    printf 'networkMode = "cni"\ncniConfigPath = "/cni/net.conflist"\ncniBinaryPath = "/cni"\ncniPoolSize = 16\n' >>/etc/buildkit/buildkitd.toml
+    [ -x /agent ] || cp /export/agent /agent
+    # Returns when the Mac asks for a shutdown or BuildKit stops.
+    /agent builder buildkitd --oci-worker=true --containerd-worker=false --oci-worker-snapshotter=overlayfs
+    exit
 fi
 buildkitd --oci-worker=true --containerd-worker=false --oci-worker-snapshotter=overlayfs >/work/daemon.log 2>&1 &
 daemon_pid=$!
