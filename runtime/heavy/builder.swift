@@ -14,6 +14,7 @@ guard args.count == 6 else { die("Usage: builder KERNEL RAMDISK SCRATCH FOLDER L
 let env = ProcessInfo.processInfo.environment
 let socketName = "builder.sock" // Relative, because a cache folder can exceed the socket path limit.
 let serviceName = "buildkit.sock"
+let layerName = "layers.sock"
 setvbuf(stdout, nil, _IOLBF, 0)
 signal(SIGPIPE, SIG_IGN)
 guard FileManager.default.changeCurrentDirectoryPath(args[4]) else { die("Cannot open \(args[4])") }
@@ -54,7 +55,7 @@ final class Builder: NSObject, VZVirtualMachineDelegate {
     }
 
     func removeSockets() {
-        if ownsSocket() { unlink(socketName); unlink(serviceName); unlink(args[5]) }
+        if ownsSocket() { unlink(socketName); unlink(serviceName); unlink(layerName); unlink(args[5]) }
     }
 
     func finish(_ status: Int32) -> Never {
@@ -190,6 +191,37 @@ final class Builder: NSObject, VZVirtualMachineDelegate {
         }
     }
 
+    /// Pass one request for a finished layer to the guest and the answer back: its size, then its content.
+    /// A launcher that gets less uses BuildKit's own export.
+    func layer(_ client: Int32) {
+        guard control != nil, let device = machine.socketDevices.first as? VZVirtioSocketDevice else { close(client); return }
+        device.connect(toPort: 2379) { result in
+            guard case .success(let connection) = result else { close(client); return }
+            thread {
+                let guest = connection.fileDescriptor
+                let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 20, alignment: 16)
+                func pass(_ from: Int32, _ to: Int32, _ count: Int) -> Bool {
+                    var left = count
+                    while left > 0 {
+                        let n = readSome(from, buffer, min(left, 1 << 20))
+                        if n == 0 || !writeAll(to, buffer, n) { return false }
+                        left -= n
+                    }
+                    return true
+                }
+                if pass(client, guest, 65) {
+                    var have = 0
+                    while have < 8, case let n = readSome(guest, buffer + have, 8 - have), n > 0 { have += n }
+                    let size = have == 8 ? Int64(bigEndian: buffer.load(as: Int64.self)) : 0
+                    if writeAll(client, buffer, have) { _ = pass(guest, client, max(0, Int(size))) }
+                }
+                buffer.deallocate()
+                close(client)
+                DispatchQueue.main.async { connection.close() }
+            }
+        }
+    }
+
     func configure() throws -> VZVirtualMachineConfiguration {
         let config = VZVirtualMachineConfiguration()
         let loader = VZLinuxBootLoader(kernelURL: URL(fileURLWithPath: args[1]))
@@ -232,11 +264,13 @@ final class Builder: NSObject, VZVirtualMachineDelegate {
     func boot() {
         unlink(socketName)
         unlink(serviceName)
+        unlink(layerName)
         guard let service = bindUnix(serviceName) else { die("Cannot create \(args[4])/\(serviceName)") }
         guard let fd = bindUnix(socketName), stat(socketName, &identity) == 0 else { die("Cannot create \(args[4])/\(socketName)") }
         do { machine = VZVirtualMachine(configuration: try configure()) } catch { print("builder: \(error)"); finish(1) }
         machine.delegate = self
         // Accept at once. Clients wait for the guest inside connect().
+        if let layers = bindUnix(layerName) { listen(layers) { client in DispatchQueue.main.async { self.layer(client) } } }
         listen(service) { client in DispatchQueue.main.async { self.serve(client) } }
         listen(fd) { client in thread { self.accept(client) } }
         machine.start { result in

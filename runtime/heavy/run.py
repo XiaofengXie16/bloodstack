@@ -16,6 +16,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guest_kernel import host_resources, select
 import archive
+import direct
 import shared
 
 parser = argparse.ArgumentParser()
@@ -175,9 +176,15 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
         with archive.Layers(shared.cache_folder()) as layers:
             attributes = (f"type=oci,name={args.tag},tar=false,compression=uncompressed," +
                           '"dest=' + str(layers.export).replace('"', '""') + '"')
-            for attempt in range(20):  # Each round removes one damaged file.
+            level_now, arrived = int(level or 6), []
+            for attempt in range(20):  # The first round takes layers directly. Each later one removes one damaged file.
+                (layers.export / "index.json").unlink(missing_ok=True)  # The client would add to it.
+                straight = None
+                if not attempt and direct.suits(recipe, args.build_arg):
+                    straight = direct.OUTPUT, lambda builder, answer: arrived.append(direct.fetch(layers, builder, answer, level_now))
                 try:
-                    joined = shared.build(folder / f"client-{attempt}", context, recipe, attributes, args.build_arg, kernel, env, base)
+                    joined = shared.build(folder / f"client-{attempt}", context, recipe, attributes, args.build_arg,
+                                          kernel, env, base, straight)
                 except OSError as error:  # For example a full disk.
                     raise SystemExit(f"Cannot open the build cache: {error}")
                 if not joined:
@@ -185,8 +192,10 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
                 with contextlib.closing(joined):  # Leaving early cancels the build before its folder is removed.
                     if not show(joined):
                         raise SystemExit(1)
+                if not attempt and arrived == [False]:
+                    continue
                 try:
-                    ready = archive.write(layers, args.tag, int(level or 6))
+                    ready = archive.write(layers, args.tag, level_now)
                     break
                 except archive.Damaged as error:
                     # The damaged file is gone, so the builder sends that layer again. The build itself is cached.

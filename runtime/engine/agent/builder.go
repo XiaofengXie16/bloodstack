@@ -37,6 +37,7 @@ func serveBuilds(command []string) {
 	}
 	go serveVsock(portBuildKit, func(c *vconn) { forwardWhenReady(buildSocket, c) })
 	go serveVsock(portControl, b.control)
+	go serveVsock(portLayers, sendLayer)
 	b.daemon.Wait()
 	close(b.gone)
 	time.Sleep(100 * time.Millisecond) // A requested shutdown exits first.
