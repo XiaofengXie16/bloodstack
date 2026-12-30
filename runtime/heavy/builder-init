@@ -137,6 +137,12 @@ if [ -f /export/packed ]; then
     mkdir "$context"
     tar -xf /sources/context.tar -C "$context"
 fi
+# This client cannot tell BuildKit which project it sends, and BuildKit trusts equal sizes and times in its
+# stored copy. Drop the stored copies when the project changes. Cached layers stay.
+if [ -n "$cached" ] && ! cmp -s /export/project /var/lib/buildkit/bloodstack-project; then
+    buildctl prune --filter type==source.local >/dev/null
+    cp /export/project /var/lib/buildkit/bloodstack-project
+fi
 set -- buildctl build --progress=plain --frontend=dockerfile.v0 --local context="$context" --local dockerfile="$context"
 [ -n "$cached" ] || set -- "$@" --no-cache
 while IFS= read -r arg; do set -- "$@" "$arg"; done </export/options

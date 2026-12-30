@@ -106,6 +106,7 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
         if any("\n" in arg or "\r" in arg for arg in options):
             parser.error("Multiline options are unsupported")
         (output / "options").write_text("\n".join(options) + "\n")
+        (output / "project").write_text(shared.project_id(context))
         if os.getenv("BS_PROFILE_BUILD") == "1":
             (output / "profile").touch()
         dns = os.getenv("BS_BUILDER_DNS", "tcp")
@@ -172,7 +173,7 @@ with tempfile.TemporaryDirectory(dir=None if builder else work) as tmp:
                           '"dest=' + str(layers.export).replace('"', '""') + '"')
             for attempt in range(20):  # Each round removes one damaged file.
                 try:
-                    joined = shared.build(context, recipe, attributes, args.build_arg, kernel, env, base)
+                    joined = shared.build(folder / f"client-{attempt}", context, recipe, attributes, args.build_arg, kernel, env, base)
                 except OSError as error:  # For example a full disk.
                     raise SystemExit(f"Cannot open the build cache: {error}")
                 if not joined:
