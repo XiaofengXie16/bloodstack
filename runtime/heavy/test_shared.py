@@ -1,5 +1,7 @@
 """Check that simultaneous builds share one VM without disturbing each other. Needs no registry."""
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -79,6 +81,35 @@ def layers(path):
     return result
 
 
+def content(path):
+    """Image ID, tag and the complete content of every layer, checked against the digests in the image."""
+    with tarfile.open(path) as archive:
+        entry, = json.load(archive.extractfile("manifest.json"))
+        text = archive.extractfile(entry["Config"]).read()
+        assert entry["Config"].endswith(hashlib.sha256(text).hexdigest())
+        result = []
+        for name in entry["Layers"]:
+            data = archive.extractfile(name).read()
+            assert name.endswith(hashlib.sha256(data).hexdigest())
+            result.append(gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data)
+        config = json.loads(text)
+        assert ["sha256:" + hashlib.sha256(d).hexdigest() for d in result] == config["rootfs"]["diff_ids"]
+        return entry["Config"], entry["RepoTags"], config, result
+
+
+def reference(folder, tag="bloodstack:local"):
+    """The archive that BuildKit itself writes for the same cached build, with every layer compressed by it."""
+    target = tmp / "reference.tar"
+    state = tmp / "reference-client"
+    (state / "instances").mkdir(parents=True, exist_ok=True)
+    (state / "instances/bloodstack").write_text(json.dumps({"Name": "bloodstack", "Driver": "remote", "Nodes": [
+        {"Name": "bloodstack0", "Endpoint": f"unix://{shared.short_link(cache.resolve())}/buildkit.sock"}]}))
+    subprocess.run([shared.client_program(), "build", "--builder", "bloodstack", "--output",
+                    f"type=docker,name={tag},dest={target},compression=gzip,force-compression=true", folder], check=True, stderr=subprocess.DEVNULL,
+                   env=dict(os.environ, BUILDX_CONFIG=str(state), DOCKER_CONFIG=str(state), BUILDX_NO_DEFAULT_ATTESTATIONS="1", BUILDX_GIT_INFO="false"))
+    return target
+
+
 def read(path, wanted):
     found = None
     with tarfile.open(path) as archive:
@@ -145,6 +176,118 @@ try:
             assert len(a) == len(b) and a[3:] == b[3:] and a[:2] == b[:2], "cold build differs"
     assert pid() == owner
     passed("simultaneous, single and --cold builds have equal contents")
+
+    # Only a new layer leaves the builder, and archives of the same build are identical.
+    kept = cache / "layers/blobs/sha256"
+    grown = project("grown", "COPY large /large\nCOPY note /note\n", {"large": "0123456789abcdef" * 500_000, "note": "1"})
+    end(begin(grown))
+    before_edit = {p.name: p.stat().st_ino for p in kept.iterdir()}
+    (grown / "note").write_text("2")
+    process, twin = begin(grown), begin(grown)
+    end(process)
+    end(twin)
+    new = [p for p in kept.iterdir() if p.name not in before_edit]
+    assert sum(p.stat().st_size for p in new) < 100_000 and all((kept / n).stat().st_ino == i for n, i in before_edit.items())
+    assert layers(process.output) == layers(twin.output) and read(process.output, "note") == "2"
+    # The folder may be deleted at any time.
+    subprocess.run(["rm", "-rf", cache / "layers"], check=True)
+    again = begin(grown)
+    end(again)
+    assert layers(again.output) == layers(process.output)
+    assert not list((cache / "layers").glob("build-*")), "unfinished files"
+    passed("only new layers leave the builder, and equal builds give equal images")
+
+    # Everything an image can hold, compared with the archive that BuildKit writes for the same build.
+    varied = project("varied", """COPY note /note
+RUN mkdir -p /d/sub /gone && echo 1 >/d/a && ln /d/a /d/hard && ln -s a /d/soft && ln -s /missing /d/broken && echo x >/gone/x && echo y >/d/sub/y && chmod 4755 /d/a && chown 1234:5678 /d/sub/y && mkfifo /d/pipe && mknod /d/device c 1 3
+RUN ["/bin/mark", "/d/a", "user.test", "/note", "security.capability"]
+RUN rm -rf /gone /d/hard && rm -rf /d/sub && mkdir /d/sub && echo z >/d/sub/z && touch "/d/a name with spaces and ünïcode" "/d/$(printf 'n%.0s' $(seq 200))"
+RUN true
+ENV KEY=value
+WORKDIR /made/by/workdir
+RUN head -c 300000000 /dev/zero >/zeros && head -c 40000000 /dev/urandom >/noise
+FROM scratch AS other
+COPY note /from-other
+FROM base AS last
+COPY --from=other /from-other /copied
+COPY --link note /linked
+LABEL a=b
+""", {"note": "all"})
+    recipe = (varied / "Dockerfile").read_text().replace("FROM scratch\n", "FROM scratch AS base\n", 1)
+    (varied / "Dockerfile").write_text(recipe)
+    (tmp / "mark.go").write_text("""package main
+import ("os"; "syscall")
+func main() {
+    capability := []byte{1, 0, 0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    for i := 1; i < len(os.Args); i += 2 {
+        value := []byte("marked")
+        if os.Args[i+1] == "security.capability" { value = capability }
+        if err := syscall.Setxattr(os.Args[i], os.Args[i+1], value, 0); err != nil { panic(err) }
+    }
+}
+""")
+    subprocess.run(["go", "build", "-o", varied / "root/bin/mark", tmp / "mark.go"], check=True, env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH="arm64", GO111MODULE="off"))
+    process = begin(varied)
+    end(process)
+    ours, theirs = content(process.output), content(reference(varied))
+    assert ours == theirs, "the archive differs from BuildKit's"
+    seen = {}
+    for data in ours[3]:
+        with tarfile.open(fileobj=io.BytesIO(data)) as layer:
+            seen.update({m.name: m for m in layer})
+    assert "copied" in seen and "linked" in seen
+    print(f"     {len(ours[3])} layers, {len(seen)} names, {sum(map(len, ours[3])) >> 20} MiB equal")
+    # The first stage holds the difficult files, so build it as an image of its own.
+    (varied / "Dockerfile").write_text(recipe[:recipe.index("FROM scratch AS other")])
+    process = begin(varied, "--tag", "localhost:5000/team/app:v1")
+    end(process)
+    ours = content(process.output)
+    assert ours == content(reference(varied, "localhost:5000/team/app:v1")) and ours[1] == ["localhost:5000/team/app:v1"]
+    seen, removed = {}, set()
+    for data in ours[3]:
+        with tarfile.open(fileobj=io.BytesIO(data)) as layer:
+            for m in layer:
+                seen[m.name.rstrip("/")] = m
+                removed |= {m.name} if ".wh." in m.name else set()
+    assert any("d/.wh.hard" in n for n in removed) and any(".wh.gone" in n for n in removed), removed
+    assert any("SCHILY.xattr." in k for m in seen.values() for k in m.pax_headers), "no extended attributes"
+    assert seen["d/soft"].issym() and seen["d/pipe"].isfifo() and seen["d/device"].ischr() and seen["zeros"].size == 300_000_000
+    passed("archives equal BuildKit's: stages, removed files, links, attributes, devices, large and empty layers")
+
+    # Two folders with the same last name, and files with equal path, size and time but other contents. Kept
+    # layers are found by digest only, so each archive holds exactly the image that BuildKit made in that build.
+    pair = [project(f"{side}/app", "COPY note /note\n", {"note": f"folder {side}"}) for side in "ab"]
+    for folder in pair:
+        os.utime(folder / "note", (1700000000, 1700000000))
+    for group in ([pair[0]], [pair[1]], pair, pair[::-1]):
+        for folder, process in [(f, begin(f)) for f in group]:
+            reported, = re.findall(r"exporting config sha256:(\w+) .*done", end(process))
+            assert content(process.output)[0].endswith(reported), folder
+    passed("two projects with the same folder name get exactly the image that BuildKit reported for each")
+
+    # A damaged or missing kept layer is sent or compressed again.
+    for victim in ("blobs/sha256", "gzip"):
+        largest = max((cache / "layers" / victim).iterdir(), key=lambda p: p.stat().st_size)
+        for damage in ("flip", "cut", "delete"):
+            if victim == "blobs/sha256":
+                for path in (cache / "layers/gzip").iterdir():
+                    path.unlink()
+            largest.chmod(0o600)
+            if damage == "flip":
+                with largest.open("r+b") as file:
+                    file.seek(1000)
+                    file.write(b"damaged")
+            elif damage == "cut":
+                os.truncate(largest, 1000)
+            else:
+                largest.unlink()
+            again = begin(varied, "--tag", "localhost:5000/team/app:v1")
+            text = end(again)
+            assert content(again.output) == ours
+            assert ("Exporting again" in text) == (damage != "delete"), text
+            again.output.unlink()
+    assert sorted(p.stat().st_size for p in (cache / "layers/gzip").iterdir()), "nothing kept"
+    passed("damaged and missing kept layers are replaced and never shipped")
 
     # Files that look equal in two projects must not be exchanged.
     twins = [project(f"twin{i}", "COPY note /note\n", {"note": f"twin{i}"}) for i in range(4)]
@@ -266,6 +409,18 @@ try:
         text = end(process)
         print(f"     after killing the {target}: {text.count('CACHED')} cached steps, contents verified")
     passed("killing the VM fails its builds at once, and the next build works from an intact store")
+
+    # A build in its own VM finds uncompressed layers in the store, and must still write a compressed archive.
+    process = begin(varied)
+    end(process)
+    shared.stop(cache)
+    for level in ({}, {"BS_GZIP_LEVEL": "1"}):
+        private = begin(varied, BS_PROFILE_BUILD="1", **level)
+        text = end(private)
+        assert "CACHED" in text and "Building cold" not in text
+        assert content(private.output) == content(process.output)
+        assert private.output.stat().st_size < process.output.stat().st_size * 1.2, "not compressed"
+    passed("a build in its own VM writes the same image, compressed, from the same store")
 
     # Idle shutdown.
     end(begin(one), 0)
