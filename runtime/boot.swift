@@ -84,6 +84,7 @@ final class Guest: NSObject, VZVirtualMachineDelegate {
             if args[6] == "nat" {
                 let nic = VZVirtioNetworkDeviceConfiguration()
                 nic.attachment = VZNATNetworkDeviceAttachment()
+                nic.macAddress = reusableAddress()
                 config.networkDevices = [nic]
             }
         }
@@ -116,6 +117,7 @@ final class Guest: NSObject, VZVirtualMachineDelegate {
             }
             let nic = VZVirtioNetworkDeviceConfiguration()
             nic.attachment = VZNATNetworkDeviceAttachment()
+            nic.macAddress = reusableAddress()
             config.networkDevices = [nic]
             loader.commandLine = "console=hvc0 quiet panic=-1 rdinit=/init" + extra
         }
