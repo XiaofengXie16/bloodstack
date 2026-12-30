@@ -94,7 +94,7 @@ final class Engine: NSObject, VZVirtualMachineDelegate {
                 if !prefix.isEmpty { _ = prefix.withCString { write(guest, $0, strlen($0)) } }
                 let group = DispatchGroup()
                 group.enter()
-                thread { toClient(guest, client); group.leave() }
+                thread { toClient(guest, client, join: port == 2377); group.leave() }
                 toGuest(client, guest)
                 group.wait()
                 close(client)

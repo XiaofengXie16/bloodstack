@@ -38,7 +38,9 @@ func toGuest(_ client: Int32, _ guest: Int32) {
     }
 }
 
-func toClient(_ guest: Int32, _ client: Int32) {
+/// `join` collects small reads into one write. It helps a TCP client. A Unix socket holds only 8 KiB,
+/// so there a large write waits for the client while nothing is read from the guest.
+func toClient(_ guest: Int32, _ client: Int32, join: Bool = false) {
     let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16)
     defer { buffer.deallocate() }
     var open = true
@@ -52,18 +54,17 @@ func toClient(_ guest: Int32, _ client: Int32) {
         var left = Int(UInt32(bigEndian: buffer.load(as: UInt32.self)))
         if left == 0 { shutdown(client, SHUT_WR); return }
         while left > 0 {
-            // Reads return 8 KiB at most, so join them. The guest has already sent the whole chunk,
-            // and the next one is never waited for, so this cannot hold back a slow stream.
-            let part = min(left, 128 << 10)
-            var n = 0
-            while n < part {
+            let part = min(left, join ? 128 << 10 : chunk)
+            var n = readSome(guest, buffer, part)
+            if n == 0 { shutdown(client, SHUT_RDWR); return }
+            // The guest has already sent the whole chunk, so this never waits for a slow stream.
+            while join && n < part {
                 let more = readSome(guest, buffer + n, part - n)
                 if more == 0 { break }
                 n += more
             }
             // A client that left early must not block the guest. Drain and discard.
             if open && !writeAll(client, buffer, n) { open = false; shutdown(client, SHUT_RDWR) }
-            if n < part { shutdown(client, SHUT_RDWR); return }
             left -= n
         }
     }
