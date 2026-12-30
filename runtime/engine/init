@@ -77,7 +77,7 @@ echo ':amd64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\
 # With these two on, dockerd compares whole layers and waits for the next full second before it stores one.
 # Turning them off would damage layers that were written with them, so a disk that has any keeps them on.
 # /plain-layers is lost whenever another version installs its system, and the disk is searched again.
-if [ ! -f /plain-layers ] && /agent plain /data/docker; then : >/plain-layers; fi
+if [ ! -f /plain-layers ] && /agent plain /data/docker; then touch /plain-layers || true; fi
 if [ -f /plain-layers ]; then
     echo N >/sys/module/overlay/parameters/metacopy
     echo N >/sys/module/overlay/parameters/redirect_dir
