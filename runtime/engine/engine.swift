@@ -215,6 +215,7 @@ final class Engine: NSObject, VZVirtualMachineDelegate {
         }
         let nic = VZVirtioNetworkDeviceConfiguration()
         nic.attachment = VZNATNetworkDeviceAttachment()
+        nic.macAddress = reusableAddress()
         config.networkDevices = [nic]
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]

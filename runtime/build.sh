@@ -1,8 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-mkdir -p build
-xcrun swiftc -O boot.swift -o build/boot
+mkdir -p build/boot-src
+# Only a file called main.swift may hold top-level code next to other files.
+cp boot.swift build/boot-src/main.swift
+xcrun swiftc -O build/boot-src/main.swift address.swift -o build/boot
 codesign --force -s - --entitlements virtualization.plist build/boot
 xcrun swiftc -O client.swift -o build/client
 # The shared Dockerfile builder needs Go for its guest agent. Without it, every build boots its own VM.

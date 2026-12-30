@@ -93,9 +93,13 @@ if [ -x /export/agent ] && [ ! -f /export/udp ]; then
     sed -i "s/^nameserver.*/nameserver 10.255.255.53/" /etc/resolv.conf
 fi
 # Keep the DHCP DNS settings for RUN steps. Scope TCP to the builder.
+# Alpine's C library takes the timeout as the total for all attempts. The agent loses no queries but can need
+# seconds to answer, so wait as long as Linux does by default. Without it, retry soon because queries get lost.
+wait=5 attempts=2
+[ -x /agent ] || wait=1 attempts=3
 mkdir -p /etc/buildkit
-awk '
-BEGIN {print "[dns]"; print "options = [\"timeout:1\", \"attempts:3\", \"single-request-reopen\"]"}
+awk -v wait="$wait" -v attempts="$attempts" '
+BEGIN {print "[dns]"; print "options = [\"timeout:" wait "\", \"attempts:" attempts "\", \"single-request-reopen\"]"}
 /^nameserver / {servers=servers sep "\"" $2 "\""; sep=", "}
 /^search / {for(i=2;i<=NF;i++) {searches=searches delim "\"" $i "\""; delim=", "}}
 END {print "nameservers = [" servers "]"; print "searchDomains = [" searches "]"}
@@ -135,6 +139,12 @@ fi
 context=/work/context
 mkdir "$context"
 tar -xpf /sources/context.tar -C "$context"
+# This client cannot tell BuildKit which project it sends, and BuildKit trusts equal sizes and times in its
+# stored copy. Drop the stored copies when the project changes. Cached layers stay.
+if [ -n "$cached" ] && ! cmp -s /export/project /var/lib/buildkit/bloodstack-project; then
+    buildctl prune --filter type==source.local >/dev/null
+    cp /export/project /var/lib/buildkit/bloodstack-project
+fi
 set -- buildctl build --progress=plain --frontend=dockerfile.v0 --local context="$context" --local dockerfile="$context"
 [ -n "$cached" ] || set -- "$@" --no-cache
 while IFS= read -r arg; do set -- "$@" "$arg"; done </export/options
