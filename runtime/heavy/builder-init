@@ -83,7 +83,11 @@ if [ -f /export/cached ]; then
 fi
 ip link set lo up
 ip link set eth0 up
-udhcpc -nq -i eth0
+# udhcpc stays to renew the address, or macOS gives it to another VM after an hour.
+# It writes to its own file, because the lines below change /etc/resolv.conf.
+echo RESOLV_CONF=/run/dhcp >/etc/udhcpc/udhcpc.conf
+udhcpc -n -p /run/udhcpc.pid -i eth0
+cp /run/dhcp /etc/resolv.conf
 # Containers ask over UDP, which Apple's NAT sometimes drops. The agent asks upstream over TCP.
 if [ -x /export/agent ] && [ ! -f /export/udp ]; then
     cp /export/agent /agent

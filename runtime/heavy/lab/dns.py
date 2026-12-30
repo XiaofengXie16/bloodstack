@@ -9,7 +9,7 @@ here = Path(__file__).resolve().parent
 build = here.parents[1] / "build"
 kernel = Path(os.getenv("BS_KERNEL", Path.home() /
                         "Library/Application Support/com.apple.container/kernels/default.kernel-arm64"))
-prefix = (here.parent / "builder-init").read_text().split("udhcpc -nq -i eth0\n")[0]
+prefix = (here.parent / "builder-init").read_text().split("# udhcpc stays")[0]
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     sources = work / "sources"

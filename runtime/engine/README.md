@@ -66,6 +66,7 @@ Anyone who can open the socket can read and change the shared folder. It is only
 ```sh
 sh runtime/engine/test.sh --restart     # Compose, ports, volumes, streams, amd64
 python3 runtime/engine/test_ports.py --restart   # difficult connections, sleep and wake. No other containers may run
+python3 runtime/engine/test_address.py  # the VM keeps its network address, also after the Mac slept
 python3 runtime/engine/coherence.py     # 400 edits from both sides
 python3 runtime/engine/compare.py       # against OrbStack
 ```
