@@ -53,7 +53,7 @@ Until the image is a file, `bloodstack vm build` against `docker build` and `doc
 | 480 MB of new files (generated) | 5.94 s | 5.22 s | 0/8 |
 | 480 MB of new files (real packages) | 5.50 s | 5.20 s | 2/8 |
 
-**Repeated builds are faster, builds without a cache are not.** Without a cache most of the time is the project's own install and compile steps.
+**Repeated builds are faster than in OrbStack when the image only has to be ready to run.** OrbStack writes large images to a file faster. Without a build cache the two are about even, because most of the time is the project's own install and compile steps.
 
 ## Start here for cold builds
 
