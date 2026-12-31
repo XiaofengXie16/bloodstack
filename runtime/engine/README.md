@@ -43,7 +43,7 @@ The engine and `vm build` have separate build caches. The first build here repea
 
 Measured on an M1 Max with 10 CPUs, macOS 27.4 and Docker 29.8.2 in OrbStack. The last row is a tie: its rounds took 5.6 to 6.8 and 6.0 to 6.6 seconds, and most of that is the application's own steps.
 
-**Images from older versions.** Versions before this one wrote layers that need another overlayfs setting, which makes Docker wait for the next full second before it stores a layer. The engine searches its disk for such layers when a new version starts for the first time, and while there are any at each start. It keeps the old setting as long as it finds one, so nothing is damaged, but builds stay up to a second slower. To get the times above, remove the old containers and images, for example with `docker system prune -a`, and restart the engine. Named volumes stay, unless a Docker inside a container kept its layers there.
+**Images from older versions.** Versions before this one wrote layers that need another overlayfs setting, which makes Docker wait for the next full second before it stores a layer. The engine searches its disk for such layers when a new version starts for the first time, and while there are any at each start. It keeps the old setting as long as it finds one, so nothing is damaged, but builds stay up to a second slower. To get the times above, remove the old containers and images, for example with `docker --host unix://$HOME/.bloodstack/docker.sock system prune -a`, and restart the engine. Name the socket: without it the command deletes from whichever engine your Docker client is set to, which may be OrbStack. Named volumes stay, unless a Docker inside a container kept its layers there.
 
 **Changing owners.** `chown -R` or `chmod -R` on files from an earlier layer copies their content, as in other Docker installations. For 500 MB that takes about 2 seconds. Use `COPY --chown` where you can.
 
@@ -55,7 +55,7 @@ Measured on an M1 Max with 10 CPUs, macOS 27.4 and Docker 29.8.2 in OrbStack. Th
 - **Files.** Your home folder is shared with the guest **read and write** at the same path. Set `BS_SHARE` to share a smaller folder. Paths outside it cannot be bind mounted.
 - **Ports.** Published TCP ports listen on 127.0.0.1 only. UDP publishing is not forwarded to the Mac.
 - **Sleep.** After 300 seconds with no running container and no connected client, the VM shuts down. The next Docker command starts it again. Set `BS_IDLE_SECONDS`, or 0 to disable.
-- **Memory.** The VM may use up to half of the Mac's memory (`BS_MEMORY_MIB`). While it is awake it keeps what it has touched, because Virtualization.framework did not return ballooned pages to macOS in our tests. OrbStack is much better at this.
+- **Memory.** The VM may use up to half of the Mac's memory (`BS_MEMORY_MIB`). While it is awake it keeps what it has touched, and Activity Monitor shows that full size even after containers free their memory. A memory balloon did not help in our tests: macOS learned about the pages, but kept and compressed their old contents. Only shutting the VM down returns the memory. OrbStack is much better at this.
 - **amd64.** Images run through Rosetta if macOS has it installed, otherwise QEMU.
 
 Anyone who can open the socket can read and change the shared folder. It is only accessible to your user.
