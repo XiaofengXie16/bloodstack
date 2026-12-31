@@ -55,7 +55,7 @@ Measured on an M1 Max with 10 CPUs, macOS 27.4 and Docker 29.8.2 in OrbStack. Th
 - **Files.** Your home folder is shared with the guest **read and write** at the same path. Set `BS_SHARE` to share a smaller folder. Paths outside it cannot be bind mounted.
 - **Ports.** Published TCP ports listen on 127.0.0.1 only. UDP publishing is not forwarded to the Mac.
 - **Sleep.** After 300 seconds with no running container and no connected client, the VM shuts down. The next Docker command starts it again. Set `BS_IDLE_SECONDS`, or 0 to disable.
-- **Memory.** The VM may use up to half of the Mac's memory (`BS_MEMORY_MIB`). While it is awake it keeps what it has touched, because Virtualization.framework did not return ballooned pages to macOS in our tests. OrbStack is much better at this.
+- **Memory.** The VM may use up to half of the Mac's memory (`BS_MEMORY_MIB`). While it is awake it keeps what it has touched, and Activity Monitor shows that full size even after containers free their memory. A memory balloon did not help in our tests: macOS learned about the pages, but kept and compressed their old contents. Only shutting the VM down returns the memory. OrbStack is much better at this.
 - **amd64.** Images run through Rosetta if macOS has it installed, otherwise QEMU.
 
 Anyone who can open the socket can read and change the shared folder. It is only accessible to your user.

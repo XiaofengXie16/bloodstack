@@ -2,28 +2,58 @@
 
 ## Docker engine against OrbStack
 
-One Apple M1 Max, 32 GB, December 29, 2026. Both engines were driven by the same Docker client, with 10 CPUs and about 16 GB each. Medians of seven rounds with alternating order. OrbStack stayed running throughout. [Samples](runtime/engine/results.json). Reproduce with `python3 runtime/engine/compare.py --rounds 7`.
+One Apple M1 Max, 32 GB, December 30, 2026. Both engines were driven by the same Docker client, with 10 CPUs and about 16 GB each. Medians of seven rounds with alternating order. OrbStack stayed running throughout. [Samples](runtime/engine/results.json). Reproduce with `python3 runtime/engine/compare.py --rounds 7`.
 
 | Case | BloodStack | OrbStack | BloodStack wins |
 |---|---:|---:|---:|
-| Start and exit a container | 185 ms | 301 ms | 7/7 |
-| Run a command in a container | 53 ms | 47 ms | 1/7 |
-| Cached build | 448 ms | 348 ms | 3/7 |
-| Rebuild after an edit | 554 ms | 620 ms | 4/7 |
-| Bind mount: write 3,000 files | 900 ms | 500 ms | 0/7 |
-| Bind mount: read 3,000 files | 360 ms | 110 ms | 0/7 |
-| Bind mount: list and stat | 130 ms | 70 ms | 0/7 |
+| Start and exit a container | 190 ms | 301 ms | 6/7 |
+| Run a command in a container | 62 ms | 53 ms | 3/7 |
+| Cached build | 263 ms | 358 ms | 7/7 |
+| Rebuild after an edit | 268 ms | 678 ms | 7/7 |
+| Bind mount: write 3,000 files | 950 ms | 520 ms | 0/7 |
+| Bind mount: read 3,000 files | 390 ms | 100 ms | 0/7 |
+| Bind mount: list and stat | 140 ms | 70 ms | 0/7 |
 | Bind mount: reread 512 MB | 20 ms | 50 ms | 7/7 |
-| Volume: write 1 GB and sync | 410 ms | 450 ms | 4/7 |
-| Volume: 300 fsyncs | 260 ms | 950 ms | 7/7 |
-| Container layer: 20,000 files | 300 ms | 370 ms | 7/7 |
-| Download 512 MB from a published port | 1,218 ms | 587 ms | 0/7 |
+| Volume: write 1 GB and sync | 320 ms | 670 ms | 7/7 |
+| Volume: 300 fsyncs | 270 ms | 1,040 ms | 7/7 |
+| Container layer: 20,000 files | 320 ms | 480 ms | 7/7 |
+| Download 512 MB from a published port | 1,124 ms | 598 ms | 0/7 |
 
 - **Fsync is not a like-for-like win.** BloodStack asks macOS for `fsync`, which does not force the drive's own cache to flush. OrbStack's setting is unknown.
-- **OrbStack uses far less memory while containers run.** After an 8 GB job BloodStack's VM process held 8.9 GB and did not return it while awake. OrbStack's helper process showed a 161 MB footprint at a separate moment. With no containers BloodStack shuts its VM down, and the next `docker run` took 1.1 to 1.2 s.
+- **OrbStack gives memory back and BloodStack does not.** A container that wrote and read a 6 GB file left both VMs at 6 to 7 GB. After 30 seconds OrbStack was back at 0.14 GB, while BloodStack still held 7.1 GB a minute later. Both of two runs agreed. One idle container took 0.73 GB in BloodStack and 0.13 to 0.20 GB in OrbStack. With no containers BloodStack shuts its VM down, and the next `docker run` took 1.1 to 1.2 s.
 - **Cold blog build, tuned kernel against the Apple Container kernel:** 13.6 s against 15.0 s, winning 5 of 6 alternating pairs. The compile step did not change, and network time varies between runs.
 - **Cold Grafana build, unmodified recipe:** OrbStack won both pairs, 269.8 s against 279.0 s and 322.3 s against 343.1 s. The spread within each engine is larger than the gap.
 - **Repeat builds:** `vm build` on the blog fell from 14.4 s to 2.1 s once its store persisted.
+
+## Image builds against OrbStack
+
+Same Mac and date. Medians of alternating rounds with real `docker build` clients, base images already local. [Samples](runtime/engine/builds.json).
+
+Until the image can run, this engine against `docker build` in OrbStack:
+
+| Case | BloodStack | OrbStack | BloodStack wins |
+|---|---:|---:|---:|
+| One small edit in a 480 MB project | 0.20 s | 0.54 s | 10/10 |
+| 72 MB of new files | 0.57 s | 0.88 s | 10/10 |
+| JavaScript app, one edit | 1.99 s | 2.76 s | 10/10 |
+| 300 changed files out of 30,000 | 2.63 s | 3.39 s | 10/10 |
+| Four large builds at once | 2.76 s | 3.02 s | 9/10 |
+| 480 MB of new files (generated) | 2.92 s | 3.07 s | 8/10 |
+| JavaScript app, no build cache, downloads kept | 6.35 s | 6.17 s | 4/9 |
+
+Until the image is a file, `bloodstack vm build` against `docker build` and `docker save` in OrbStack. BloodStack compresses new layers and OrbStack's file is uncompressed, so the files differ in size:
+
+| Case | BloodStack | OrbStack | BloodStack wins |
+|---|---:|---:|---:|
+| One small edit in a 480 MB project | 0.54 s | 2.45 s | 8/8 |
+| 72 MB of new files | 1.11 s | 1.22 s | 8/8 |
+| JavaScript app, one edit | 2.43 s | 3.61 s | 8/8 |
+| 300 changed files out of 30,000 | 3.81 s | 4.87 s | 8/8 |
+| Four large builds at once | 6.26 s | 4.42 s | 0/8 |
+| 480 MB of new files (generated) | 5.94 s | 5.22 s | 0/8 |
+| 480 MB of new files (real packages) | 5.50 s | 5.20 s | 2/8 |
+
+**Repeated builds are faster, builds without a cache are not.** Without a cache most of the time is the project's own install and compile steps.
 
 ## Start here for cold builds
 
