@@ -60,8 +60,11 @@ mount --make-rshared /
 ip link set lo up
 ip addr add 10.255.255.53/32 dev lo
 ip link set eth0 up
-udhcpc -nq -i eth0 >/dev/null || die "no network"
-upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+# macOS gives the address to another VM after an hour, so udhcpc stays and renews it. It must not write to
+# /etc/resolv.conf, which names the agent. The agent keeps udhcpc alive.
+echo RESOLV_CONF=/run/dhcp >/etc/udhcpc/udhcpc.conf
+udhcpc -n -p /run/udhcpc.pid -i eth0 >/dev/null || die "no network"
+upstream=$(awk '/^nameserver/ {print $2; exit}' /run/dhcp)
 echo "nameserver 10.255.255.53" >/etc/resolv.conf
 echo "127.0.0.1 localhost" >/etc/hosts
 hostname bloodstack
